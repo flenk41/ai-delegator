@@ -1,0 +1,1709 @@
+import { spawn } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {
+  acquireCwdWriteLock,
+  capturePreRunGate,
+  evaluatePostRunGate,
+  getGitTopLevel,
+  getSnapshotsPath,
+  isGitRepository,
+  rollbackGitSnapshot,
+} from "./git-gate.mjs";
+import {
+  filterModelsByPrivacy,
+  isDangerousCwd,
+  isSecretFilePath,
+  loadProjectConfig,
+  resolvePrivacyProfile,
+} from "./privacy.mjs";
+import {
+  buildModelPool,
+  formatDurationShort,
+  getCandidateQueue,
+  getRotationStatePath,
+  getRotationStrategy,
+  isRotatableModelError,
+  loadRotationState,
+  markModelCooldown,
+  markModelSuccess,
+  resetRotationCooldowns,
+} from "./rotation.mjs";
+import {
+  checkForGitHubUpdate,
+  formatUpdateNoticeLine,
+  getCachedUpdateNotice,
+  PACKAGE_ROOT,
+  triggerBackgroundUpdateRefresh,
+} from "./updater.mjs";
+
+const ANSI_REGEX =
+  // eslint-disable-next-line no-control-regex
+  /[\u001B\u009B][[\]()#;?]*(?:(?:(?:(?:;[-a-zA-Z\d/#&.:=?%@~_]+)*|[a-zA-Z\d]+(?:;[-a-zA-Z\d/#&.:=?%@~_]*)*)?\u0007)|(?:(?:\d{1,4}(?:;\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~]))/g;
+
+let cachedFreeModels = { binPath: null, fetchedAt: 0, models: [] };
+const FREE_MODELS_CACHE_TTL_MS = 10 * 60 * 1000;
+
+export function stripAnsi(text) {
+  return String(text ?? "").replace(ANSI_REGEX, "");
+}
+
+export function truncateText(text, maxChars) {
+  const clean = String(text ?? "").trim();
+  if (!maxChars || maxChars <= 0 || clean.length <= maxChars) {
+    return clean;
+  }
+  const omitted = clean.length - maxChars;
+  return `${clean.slice(0, maxChars)}\n\n... [truncated ${omitted} chars to save context tokens]`;
+}
+
+function isExecutableFile(filePath) {
+  try {
+    return fs.statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function findInPath(names) {
+  const pathEnv = process.env.PATH || process.env.Path || "";
+  const sep = process.platform === "win32" ? ";" : ":";
+  const dirs = pathEnv.split(sep).filter(Boolean);
+  const exts =
+    process.platform === "win32"
+      ? (process.env.PATHEXT || ".EXE;.CMD;.BAT;.COM")
+          .split(";")
+          .filter(Boolean)
+          .map((e) => e.toLowerCase())
+      : [""];
+
+  for (const dir of dirs) {
+    for (const name of names) {
+      const hasExt = path.extname(name).length > 0;
+      const candidates = hasExt
+        ? [path.join(dir, name)]
+        : exts.map((ext) => path.join(dir, `${name}${ext}`));
+      for (const candidate of candidates) {
+        if (isExecutableFile(candidate)) return candidate;
+      }
+    }
+  }
+  return null;
+}
+
+export function resolveOpenCodeBinary(explicitPath) {
+  let override = explicitPath;
+  let source = "arg:explicitPath";
+  if (!override && process.env.AI_DELEGATOR_OPENCODE_BIN) {
+    override = process.env.AI_DELEGATOR_OPENCODE_BIN;
+    source = "env:AI_DELEGATOR_OPENCODE_BIN";
+  } else if (!override && process.env.OPENCODE_BIN) {
+    override = process.env.OPENCODE_BIN;
+    source = "env:OPENCODE_BIN";
+  }
+  if (override) {
+    if (isExecutableFile(override)) {
+      return { path: override, source };
+    }
+    return {
+      path: null,
+      source,
+      error: `Configured OpenCode binary does not exist: ${override}`,
+    };
+  }
+
+  const fromPath = findInPath(["opencode", "opencode-cli"]);
+  if (fromPath) return { path: fromPath, source: "PATH" };
+
+  const home = os.homedir();
+  const candidates = [];
+
+  if (process.platform === "win32") {
+    const localAppData =
+      process.env.LOCALAPPDATA || path.join(home, "AppData", "Local");
+    const appData =
+      process.env.APPDATA || path.join(home, "AppData", "Roaming");
+    candidates.push(
+      path.join(
+        localAppData,
+        "Programs",
+        "ai.opencode.desktop",
+        "resources",
+        "opencode-cli.exe"
+      ),
+      path.join(home, ".opencode", "bin", "opencode.exe"),
+      path.join(home, ".opencode", "bin", "opencode-cli.exe"),
+      path.join(appData, "npm", "opencode.cmd"),
+      path.join(home, ".bun", "bin", "opencode.exe"),
+      path.join(home, ".local", "bin", "opencode.exe"),
+      path.join(home, "scoop", "shims", "opencode.exe")
+    );
+  } else if (process.platform === "darwin") {
+    candidates.push(
+      "/Applications/OpenCode.app/Contents/Resources/opencode-cli",
+      "/Applications/OpenCode.app/Contents/MacOS/opencode-cli",
+      path.join(home, ".opencode", "bin", "opencode"),
+      "/opt/homebrew/bin/opencode",
+      "/usr/local/bin/opencode",
+      path.join(home, ".local", "bin", "opencode"),
+      path.join(home, ".bun", "bin", "opencode")
+    );
+  } else {
+    candidates.push(
+      path.join(home, ".opencode", "bin", "opencode"),
+      path.join(home, ".local", "bin", "opencode"),
+      path.join(home, ".bun", "bin", "opencode"),
+      "/usr/local/bin/opencode",
+      "/usr/bin/opencode"
+    );
+  }
+
+  for (const candidate of candidates) {
+    if (isExecutableFile(candidate)) {
+      return { path: candidate, source: "auto-detected" };
+    }
+  }
+
+  return {
+    path: null,
+    source: "not-found",
+    error:
+      "OpenCode CLI not found in PATH or standard install directories. Set AI_DELEGATOR_OPENCODE_BIN or OPENCODE_BIN to the full path of opencode / opencode-cli.",
+  };
+}
+
+function killProcessTree(child) {
+  if (!child || child.killed) return;
+  if (process.platform === "win32" && child.pid) {
+    try {
+      spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
+        windowsHide: true,
+        stdio: "ignore",
+      }).unref();
+      return;
+    } catch {
+      // fall through
+    }
+  }
+  try {
+    child.kill("SIGTERM");
+  } catch {
+    // ignore
+  }
+  setTimeout(() => {
+    try {
+      child.kill("SIGKILL");
+    } catch {
+      // ignore
+    }
+  }, 3000).unref();
+}
+
+function isWindowsCmdShim(command) {
+  return process.platform === "win32" && /\.(cmd|bat)$/i.test(String(command || ""));
+}
+
+/**
+ * Resolves a Node.js `.cmd` npm shim directly to its target `.js`/`.mjs`/`.cjs`
+ * entrypoint so we can invoke `node <script>` directly without `cmd.exe /c`!
+ */
+export function resolveNpmCmdShimTarget(cmdPath) {
+  try {
+    const content = fs.readFileSync(cmdPath, "utf8");
+    const match = content.match(/"%dp0%\\([^"]+\.(?:m?js|cjs))"/i);
+    if (!match) return null;
+    const resolved = path.resolve(path.dirname(cmdPath), match[1]);
+    return fs.existsSync(resolved) ? resolved : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Safely quotes and escapes an argument for Windows `cmd.exe /d /s /c "..."`
+ * (used only for non-Node `.cmd`/`.bat` shims). Preserves spaces, `=`, `;`, `,`
+ * as a single token while preventing CVE-2024-27980 quote-breakout injection
+ * and `%ENV%` variable expansion.
+ */
+export function escapeCmdArg(arg) {
+  let s = String(arg ?? "").replace(/[\r\n]+/g, " ");
+  if (s.length === 0) return '""';
+  s = s
+    .replace(/(\\*)"/g, '$1$1""')
+    .replace(/(\\*)%/g, '$1$1"^%"')
+    .replace(/(\\+)$/, "$1$1");
+  return `"${s}"`;
+}
+
+export function spawnCapture(command, args, options = {}) {
+  const {
+    cwd,
+    env,
+    timeoutMs = 300_000,
+    maxBufferBytes = 10 * 1024 * 1024,
+    shell = false,
+    onStdoutLine = null,
+  } = options;
+
+  return new Promise((resolve) => {
+    const start = Date.now();
+    let settled = false;
+    let spawnCmd = command;
+    let spawnArgs = args;
+    let verbatim = undefined;
+
+    if (!shell && isWindowsCmdShim(command)) {
+      const nodeScript = resolveNpmCmdShimTarget(command);
+      if (nodeScript) {
+        // Bypass cmd.exe completely by running the resolved Node script directly!
+        spawnCmd = process.execPath;
+        spawnArgs = [nodeScript, ...args];
+      } else {
+        spawnCmd = process.env.ComSpec || "cmd.exe";
+        const innerCmd = [escapeCmdArg(command), ...args.map(escapeCmdArg)].join(" ");
+        // Wrap in outer quotes so `cmd /d /s /c` strips ONLY the outer pair and preserves inner quotes!
+        spawnArgs = ["/d", "/s", "/c", `"${innerCmd}"`];
+        verbatim = true;
+      }
+    }
+
+    let child;
+    try {
+      child = spawn(spawnCmd, spawnArgs, {
+        cwd,
+        env: env ? { ...process.env, ...env } : process.env,
+        windowsHide: true,
+        shell,
+        windowsVerbatimArguments: verbatim,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+    } catch (err) {
+      resolve({
+        code: 1,
+        signal: null,
+        stdout: "",
+        stderr: "",
+        timedOut: false,
+        spawnError: err instanceof Error ? err.message : String(err),
+        durationMs: Date.now() - start,
+      });
+      return;
+    }
+
+    let stdout = "";
+    let stderr = "";
+    let lineBuf = "";
+    let timedOut = false;
+    let spawnError = null;
+
+    const appendLimited = (current, str) => {
+      if (current.length >= maxBufferBytes) return current;
+      const remaining = maxBufferBytes - current.length;
+      return current + (str.length > remaining ? str.slice(0, remaining) : str);
+    };
+
+    const finish = (code, signal) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (onStdoutLine && lineBuf.trim()) onStdoutLine(lineBuf);
+      resolve({
+        code: code ?? (spawnError ? 1 : 0),
+        signal: signal ?? null,
+        stdout,
+        stderr,
+        timedOut,
+        spawnError: spawnError ? spawnError.message : null,
+        durationMs: Date.now() - start,
+      });
+    };
+
+    child.stdout?.on("data", (chunk) => {
+      const str = chunk.toString("utf8");
+      stdout = appendLimited(stdout, str);
+      if (onStdoutLine) {
+        lineBuf += str;
+        const lines = lineBuf.split(/\r?\n/);
+        lineBuf = lines.pop() ?? "";
+        for (const line of lines) {
+          if (line.trim()) onStdoutLine(line);
+        }
+      }
+    });
+    child.stderr?.on("data", (chunk) => {
+      stderr = appendLimited(stderr, chunk.toString("utf8"));
+    });
+
+    const timer =
+      timeoutMs > 0
+        ? setTimeout(() => {
+            timedOut = true;
+            killProcessTree(child);
+          }, timeoutMs)
+        : null;
+
+    child.on("error", (err) => {
+      spawnError = err;
+      // Resolve promptly even on Node versions where 'close' does not follow 'error'
+      finish(typeof err?.errno === "number" ? err.errno : 1, null);
+    });
+
+    child.on("close", (code, signal) => {
+      finish(code, signal);
+    });
+  });
+}
+
+export async function runVerifyCommand(verifyCmd, cwd, timeoutSec = 120) {
+  const res = await spawnCapture(verifyCmd, [], {
+    cwd,
+    shell: true,
+    timeoutMs: Math.max(10, Number(timeoutSec) || 120) * 1000,
+    maxBufferBytes: 2 * 1024 * 1024,
+  });
+  const combined = stripAnsi(
+    [res.stdout.trim(), res.stderr.trim()].filter(Boolean).join("\n")
+  );
+  return {
+    cmd: verifyCmd,
+    passed: res.code === 0 && !res.timedOut,
+    code: res.code,
+    timedOut: res.timedOut,
+    durationMs: res.durationMs,
+    output: truncateText(combined, res.code === 0 ? 500 : 1800),
+  };
+}
+
+export function parseOpenCodeJsonOutput(stdout) {
+  const lines = String(stdout ?? "")
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  let sessionId = null;
+  const textParts = [];
+  const toolCounts = new Map();
+  const errors = [];
+  let tokens = { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 };
+  let totalCost = 0;
+  let parsedEventCount = 0;
+  let lastFinishReason = null;
+
+  for (const line of lines) {
+    if (!line.startsWith("{")) continue;
+    let evt;
+    try {
+      evt = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    parsedEventCount += 1;
+
+    const sid =
+      evt.sessionID || evt.sessionId || evt.part?.sessionID || evt.part?.sessionId;
+    if (sid && !sessionId) sessionId = sid;
+
+    const evtType = String(evt.type || "").toLowerCase();
+    const part = evt.part || {};
+    const partType = String(part.type || "").toLowerCase();
+
+    if (evtType === "text" || partType === "text") {
+      const txt = part.text ?? evt.text;
+      if (typeof txt === "string" && txt.trim()) textParts.push(txt);
+    } else if (
+      evtType === "tool_use" ||
+      evtType === "tool" ||
+      partType === "tool" ||
+      partType === "tool-invocation" ||
+      partType === "tool_use"
+    ) {
+      const toolName = part.tool || part.name || evt.tool || evt.name || "tool";
+      toolCounts.set(toolName, (toolCounts.get(toolName) || 0) + 1);
+    } else if (
+      evtType === "step_finish" ||
+      evtType === "step-finish" ||
+      partType === "step-finish" ||
+      partType === "step_finish"
+    ) {
+      if (part.reason || evt.reason) lastFinishReason = part.reason || evt.reason;
+      if (typeof part.cost === "number") totalCost += part.cost;
+      else if (typeof evt.cost === "number") totalCost += evt.cost;
+
+      const t = part.tokens || evt.tokens;
+      if (t && typeof t === "object") {
+        tokens.input += Number(t.input || 0);
+        tokens.output += Number(t.output || 0);
+        tokens.reasoning += Number(t.reasoning || 0);
+        if (t.cache && typeof t.cache === "object") {
+          tokens.cacheRead += Number(t.cache.read || 0);
+          tokens.cacheWrite += Number(t.cache.write || 0);
+        }
+      }
+    } else if (evtType === "error" || partType === "error" || evt.error) {
+      const errMsg =
+        typeof evt.error === "string"
+          ? evt.error
+          : evt.error?.message ||
+            evt.error?.data?.message ||
+            evt.message ||
+            JSON.stringify(evt.error);
+      if (errMsg) errors.push(errMsg);
+    }
+  }
+
+  const finalText =
+    parsedEventCount > 0 ? textParts.join("\n\n").trim() : stripAnsi(stdout).trim();
+
+  return {
+    parsedJson: parsedEventCount > 0,
+    eventCount: parsedEventCount,
+    sessionId,
+    finalText,
+    toolCounts: Object.fromEntries(toolCounts.entries()),
+    tokens,
+    totalCost,
+    lastFinishReason,
+    errors,
+  };
+}
+
+export async function getGitDiffSummary(cwd, options = {}) {
+  const { mode = "stat", paths = [], maxChars = 4000 } = options;
+  if (typeof cwd !== "string" || !cwd.trim() || !fs.existsSync(cwd)) {
+    return { isGitRepo: false, text: `Directory does not exist: ${cwd}` };
+  }
+  const cleanPaths = Array.isArray(paths)
+    ? paths.filter((p) => typeof p === "string" && p.trim())
+    : [];
+  const check = await spawnCapture(
+    "git",
+    ["-c", "core.quotepath=false", "rev-parse", "--is-inside-work-tree"],
+    { cwd, timeoutMs: 10_000 }
+  );
+  if (check.code !== 0 || check.stdout.trim() !== "true") {
+    return { isGitRepo: false, text: "Not a git repository." };
+  }
+
+  // Support both cwd-relative AND repo-root-relative paths (including deleted files reported in Git Gateway Alerts!)
+  const repoRoot = await getGitTopLevel(cwd);
+  let gitCwd = cwd;
+  let resolvedPaths = cleanPaths;
+  if (cleanPaths.length > 0 && path.resolve(cwd) !== path.resolve(repoRoot)) {
+    const cwdSubdir = path
+      .relative(repoRoot, cwd)
+      .replace(/\\/g, "/")
+      .replace(/\/+$/, "");
+    const cmp = (s) => (process.platform === "win32" ? s.toLowerCase() : s);
+    const normalizedForRoot = [];
+    let useRoot = false;
+    for (const p of cleanPaths) {
+      const pPosix = p.replace(/\\/g, "/").replace(/^\.\//, "");
+      const inCwd = path.join(cwd, p);
+      const inRoot = path.join(repoRoot, p);
+      const matchesSubdirPrefix =
+        Boolean(cwdSubdir) &&
+        !cwdSubdir.startsWith("..") &&
+        (cmp(pPosix) === cmp(cwdSubdir) || cmp(pPosix).startsWith(`${cmp(cwdSubdir)}/`));
+      if (!fs.existsSync(inCwd) && (fs.existsSync(inRoot) || matchesSubdirPrefix)) {
+        useRoot = true;
+        normalizedForRoot.push(pPosix);
+      } else {
+        const relFromRoot = path.relative(repoRoot, path.resolve(cwd, p)).replace(/\\/g, "/");
+        normalizedForRoot.push(relFromRoot);
+      }
+    }
+    if (useRoot) {
+      gitCwd = repoRoot;
+      resolvedPaths = normalizedForRoot;
+    }
+  }
+
+  const pathArgs = resolvedPaths.length > 0 ? ["--", ...resolvedPaths] : [];
+  const g = (args) => ["-c", "core.quotepath=false", ...args];
+
+  if (mode === "untracked") {
+    const res = await spawnCapture(
+      "git",
+      g(["ls-files", "--others", "--exclude-standard", ...pathArgs]),
+      { cwd: gitCwd, timeoutMs: 15_000 }
+    );
+    return {
+      isGitRepo: true,
+      text: truncateText(res.stdout.trim() || "(no untracked files)", maxChars),
+    };
+  }
+
+  const sections = [];
+
+  if (mode === "stat") {
+    const diffStat = await spawnCapture(
+      "git",
+      g(["diff", "--stat", ...pathArgs]),
+      { cwd: gitCwd, timeoutMs: 15_000 }
+    );
+    const stagedStat = await spawnCapture(
+      "git",
+      g(["diff", "--cached", "--stat", ...pathArgs]),
+      { cwd: gitCwd, timeoutMs: 15_000 }
+    );
+    const untracked = await spawnCapture(
+      "git",
+      g(["ls-files", "--others", "--exclude-standard", ...pathArgs]),
+      { cwd: gitCwd, timeoutMs: 15_000 }
+    );
+    if (diffStat.stdout.trim())
+      sections.push(`Modified (unstaged):\n${diffStat.stdout.trim()}`);
+    if (stagedStat.stdout.trim())
+      sections.push(`Modified (staged):\n${stagedStat.stdout.trim()}`);
+    if (untracked.stdout.trim())
+      sections.push(`Untracked files:\n${untracked.stdout.trim()}`);
+    return {
+      isGitRepo: true,
+      text: truncateText(
+        sections.length > 0 ? sections.join("\n\n") : "(no working tree changes)",
+        maxChars
+      ),
+    };
+  }
+
+  const diffPatch = await spawnCapture("git", g(["diff", ...pathArgs]), {
+    cwd: gitCwd,
+    timeoutMs: 20_000,
+  });
+  const stagedPatch = await spawnCapture(
+    "git",
+    g(["diff", "--cached", ...pathArgs]),
+    { cwd: gitCwd, timeoutMs: 20_000 }
+  );
+  const untracked = await spawnCapture(
+    "git",
+    g(["ls-files", "--others", "--exclude-standard", ...pathArgs]),
+    { cwd: gitCwd, timeoutMs: 15_000 }
+  );
+
+  if (diffPatch.stdout.trim()) sections.push(diffPatch.stdout.trim());
+  if (stagedPatch.stdout.trim())
+    sections.push(`# Staged diff\n${stagedPatch.stdout.trim()}`);
+  if (untracked.stdout.trim())
+    sections.push(`# Untracked files\n${untracked.stdout.trim()}`);
+
+  return {
+    isGitRepo: true,
+    text: truncateText(
+      sections.length > 0 ? sections.join("\n\n") : "(no working tree changes)",
+      maxChars
+    ),
+  };
+}
+
+export const RUNTIME_SECRET_READ_DENIES = {
+  "*.env": "deny",
+  "*.env.*": "deny",
+  "*.pem": "deny",
+  "*.key": "deny",
+  "*.p12": "deny",
+  "*.pfx": "deny",
+  "*id_rsa*": "deny",
+  "*id_ed25519*": "deny",
+  "*credentials.json": "deny",
+  "*auth.json": "deny",
+  "*.npmrc": "deny",
+  "*.netrc": "deny",
+  "*/.ssh/*": "deny",
+  "*/.aws/*": "deny",
+};
+
+export const RUNTIME_DESTRUCTIVE_BASH_DENIES = {
+  "git push*": "deny",
+  "git reset --hard*": "deny",
+  "rm -rf /*": "deny",
+  "Remove-Item*-Recurse*-Force*": "deny",
+};
+
+export const RUNTIME_SECRET_BASH_DENIES = {
+  "*cat *.env*": "deny",
+  "*type *.env*": "deny",
+  "*Get-Content*.env*": "deny",
+  "*printenv*": "deny",
+};
+
+/**
+ * Builds an OpenCode `OPENCODE_CONFIG_CONTENT` JSON object that enforces runtime
+ * secret-read, destructive-bash, and read-only edit deny rules, merged safely
+ * with any user-provided `OPENCODE_CONFIG_CONTENT`.
+ */
+export function buildRuntimeOpenCodeConfig({
+  privacyProfile = "free",
+  readOnly = false,
+  existingConfigContent = process.env.OPENCODE_CONFIG_CONTENT,
+} = {}) {
+  let base = {};
+  if (typeof existingConfigContent === "string" && existingConfigContent.trim()) {
+    try {
+      const parsed = JSON.parse(existingConfigContent.replace(/^\uFEFF/, "").trim());
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        base = structuredClone(parsed);
+      }
+    } catch {
+      // ignore invalid caller OPENCODE_CONFIG_CONTENT
+    }
+  }
+
+  const prevPerm =
+    base.permission && typeof base.permission === "object" && !Array.isArray(base.permission)
+      ? base.permission
+      : {};
+
+  const nextPerm = { ...prevPerm };
+
+  if (privacyProfile !== "local") {
+    const prevRead =
+      prevPerm.read && typeof prevPerm.read === "object" && !Array.isArray(prevPerm.read)
+        ? prevPerm.read
+        : {};
+    nextPerm.read = {
+      "*": "allow",
+      ...prevRead,
+      ...RUNTIME_SECRET_READ_DENIES,
+    };
+  }
+
+  const prevBash =
+    prevPerm.bash && typeof prevPerm.bash === "object" && !Array.isArray(prevPerm.bash)
+      ? prevPerm.bash
+      : {};
+  nextPerm.bash = {
+    "*": "allow",
+    ...prevBash,
+    ...RUNTIME_DESTRUCTIVE_BASH_DENIES,
+    ...(privacyProfile !== "local" ? RUNTIME_SECRET_BASH_DENIES : {}),
+  };
+
+  if (readOnly) {
+    nextPerm.edit = "deny";
+    nextPerm.write = "deny";
+    nextPerm.patch = "deny";
+  }
+
+  return {
+    ...base,
+    permission: nextPerm,
+  };
+}
+
+function buildRunArgs(opts) {
+  const args = ["run", "--format", "json"];
+
+  if (opts.sessionId) args.push("--session", opts.sessionId);
+  if (opts.fork) args.push("--fork");
+  if (opts.model) args.push("--model", opts.model);
+  if (opts.agent) args.push("--agent", opts.agent);
+  if (opts.title) args.push("--title", opts.title);
+  if (opts.archived !== false) args.push("--archived");
+  if (opts.autoApprove !== false) args.push("--auto");
+  if (opts.standalone) args.push("--standalone");
+  if (typeof opts.worktree === "string" && opts.worktree.trim()) {
+    args.push(`--worktree=${opts.worktree.trim()}`);
+  } else if (opts.worktree === true) {
+    args.push("--worktree");
+  }
+  if (Array.isArray(opts.files)) {
+    for (const file of opts.files) {
+      if (file && String(file).trim()) args.push("--file", String(file).trim());
+    }
+  }
+
+  let message = String(opts.message || "").trim();
+  if (message.startsWith("-")) message = `Task:\n${message}`;
+  args.push(message);
+  return args;
+}
+
+function looksLikeServiceConnectionError(stderr, stdout) {
+  const combined = `${stderr}\n${stdout}`.toLowerCase();
+  return (
+    combined.includes("econnrefused") ||
+    combined.includes("background service") ||
+    combined.includes("failed to connect") ||
+    combined.includes("server is not running")
+  );
+}
+
+async function fetchAllModelsRaw(binPath) {
+  const standalone =
+    process.env.AI_DELEGATOR_STANDALONE === "1" ||
+    process.env.AI_DELEGATOR_STANDALONE === "true" ||
+    process.env.OPENCODE_STANDALONE === "1" ||
+    process.env.OPENCODE_STANDALONE === "true";
+
+  const args = standalone ? ["models", "--standalone"] : ["models"];
+  let res = await spawnCapture(binPath, args, { timeoutMs: 25_000 });
+
+  if (
+    res.code !== 0 &&
+    !standalone &&
+    looksLikeServiceConnectionError(res.stderr, res.stdout)
+  ) {
+    res = await spawnCapture(binPath, ["models", "--standalone"], {
+      timeoutMs: 25_000,
+    });
+  }
+
+  if (res.code !== 0) {
+    return {
+      ok: false,
+      code: res.code,
+      error: stripAnsi(res.stderr || res.stdout),
+      models: [],
+    };
+  }
+
+  const models = stripAnsi(res.stdout)
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.includes("/"));
+
+  return { ok: true, code: 0, error: null, models };
+}
+
+export async function discoverFreeModels(binPath, { forceRefresh = false } = {}) {
+  const now = Date.now();
+  if (
+    !forceRefresh &&
+    cachedFreeModels.binPath === binPath &&
+    cachedFreeModels.models.length > 0 &&
+    now - cachedFreeModels.fetchedAt < FREE_MODELS_CACHE_TTL_MS
+  ) {
+    return cachedFreeModels.models;
+  }
+
+  const res = await fetchAllModelsRaw(binPath);
+  if (!res.ok) return cachedFreeModels.binPath === binPath ? cachedFreeModels.models : [];
+
+  const freeModels = res.models.filter((m) => {
+    const lower = m.toLowerCase();
+    return (
+      lower.includes("-free") ||
+      lower.includes(":free") ||
+      lower.startsWith("opencode/")
+    );
+  });
+
+  cachedFreeModels = { binPath, fetchedAt: now, models: freeModels };
+  return freeModels;
+}
+
+export function formatCompactReport({
+  parsed,
+  execResult,
+  model,
+  backend = "opencode",
+  gitDiffText,
+  includeDiff,
+  maxOutputChars,
+  retriedStandalone,
+  rotationHistory = [],
+  gateEval = null,
+  verifyResult = null,
+  autoRolledBack = null,
+  privacyProfile = "free",
+  securityNotices = [],
+  updateNoticeLine = null,
+}) {
+  const lines = [];
+  const gateFailed =
+    Boolean(gateEval?.readOnlyViolated) ||
+    (gateEval?.scopeViolations?.length ?? 0) > 0 ||
+    (verifyResult !== null && !verifyResult.passed);
+
+  const ok =
+    execResult.code === 0 &&
+    !execResult.timedOut &&
+    parsed.errors.length === 0 &&
+    !gateFailed;
+
+  const durationSec = (execResult.durationMs / 1000).toFixed(1);
+
+  lines.push(`## AI-Delegator Result (${ok ? "OK" : "ATTENTION"})`);
+  if (parsed.sessionId) {
+    lines.push(
+      `- **session_id:** \`${parsed.sessionId}\` (use \`delegate_continue\` for follow-ups)`
+    );
+  }
+  lines.push(
+    `- **status:** backend=\`${backend}\`, exit=${execResult.code}${execResult.timedOut ? " (TIMED OUT)" : ""}, duration=${durationSec}s${retriedStandalone ? ", standalone-fallback" : ""}, privacy=\`${privacyProfile}\``
+  );
+  if (model) lines.push(`- **model:** \`${model}\``);
+  if (gateEval?.snapshotId && (gateEval.isGit || gateEval.hasSnapshot)) {
+    lines.push(
+      `- **${gateEval.isGit ? "git_snapshot" : "snapshot_id"}:** \`${gateEval.snapshotId}\` (revert via \`delegate_rollback\`)`
+    );
+  }
+  if (gateEval?.detectedWorktree) {
+    lines.push(
+      `- **worktree:** \`${gateEval.detectedWorktree.path}\`${gateEval.detectedWorktree.branch ? ` (branch \`${gateEval.detectedWorktree.branch}\`)` : ""}`
+    );
+  }
+  if (rotationHistory.length > 0) {
+    const skipped = rotationHistory
+      .map((r) => `\`${r.model}\` (${r.reason})`)
+      .join(" -> ");
+    lines.push(`- **rotated_past:** ${skipped}`);
+  }
+
+  const toolEntries = Object.entries(parsed.toolCounts);
+  if (toolEntries.length > 0) {
+    lines.push(
+      `- **tools_used:** ${toolEntries.map(([k, v]) => `${k}(${v})`).join(", ")}`
+    );
+  }
+
+  const t = parsed.tokens;
+  if (t.input > 0 || t.output > 0) {
+    const costStr =
+      parsed.totalCost > 0 ? `, cost=$${parsed.totalCost.toFixed(4)}` : "";
+    const cacheStr = t.cacheRead > 0 ? `, cache_read=${t.cacheRead}` : "";
+    lines.push(
+      `- **worker_tokens:** in=${t.input}, out=${t.output}${cacheStr}${costStr}`
+    );
+  }
+
+  const alerts = [];
+  if (gateEval?.readOnlyViolated) {
+    alerts.push(
+      `READ_ONLY_VIOLATION: worker modified files despite read_only=true (${gateEval.delta.allChanged.join(", ")})`
+    );
+  }
+  if (gateEval?.scopeViolations?.length > 0) {
+    alerts.push(
+      `SCOPE_VIOLATION: files changed outside allowed_paths: ${gateEval.scopeViolations.join(", ")}`
+    );
+  }
+  if (gateEval?.risks?.length > 0) {
+    for (const r of gateEval.risks) {
+      alerts.push(
+        `RISK [${r.level.toUpperCase()}]: ${r.message} — review via delegate_diff`
+      );
+    }
+  }
+  if (autoRolledBack) {
+    alerts.push(`AUTO_ROLLBACK: ${autoRolledBack}`);
+  }
+  for (const notice of securityNotices) {
+    alerts.push(`SECURITY_NOTICE: ${notice}`);
+  }
+  if (updateNoticeLine) {
+    alerts.push(updateNoticeLine);
+  }
+
+  if (alerts.length > 0) {
+    lines.push("");
+    lines.push("### Git Gateway Alerts");
+    for (const a of alerts) lines.push(`- ${a}`);
+  }
+
+  if (verifyResult) {
+    lines.push("");
+    lines.push(
+      `### Independent Verification (\`${verifyResult.cmd}\`): ${verifyResult.passed ? "PASS" : "FAIL"} (exit=${verifyResult.code}, ${(verifyResult.durationMs / 1000).toFixed(1)}s)`
+    );
+    if (!verifyResult.passed && verifyResult.output) {
+      lines.push("```");
+      lines.push(verifyResult.output);
+      lines.push("```");
+    }
+  }
+
+  if (parsed.errors.length > 0) {
+    lines.push("");
+    lines.push("### Errors");
+    lines.push(truncateText(parsed.errors.join("\n"), 1500));
+  }
+
+  if (execResult.spawnError) {
+    lines.push("");
+    lines.push("### Spawn Error");
+    lines.push(execResult.spawnError);
+  }
+
+  if (parsed.finalText) {
+    lines.push("");
+    lines.push("### Worker Summary");
+    lines.push(truncateText(parsed.finalText, maxOutputChars));
+  }
+  if (!ok && execResult.stderr.trim() && parsed.errors.length === 0) {
+    lines.push("");
+    lines.push("### Stderr");
+    lines.push(truncateText(stripAnsi(execResult.stderr), 2000));
+  }
+
+  if (includeDiff !== "none") {
+    if (gateEval && !gateEval.isGit) {
+      const d = gateEval.delta;
+      lines.push("");
+      lines.push("### File Changes (non-git tracker)");
+      if (d.allChanged.length === 0) {
+        lines.push("(no files changed)");
+      } else {
+        if (d.created.length > 0)
+          lines.push(`- Created: ${d.created.join(", ")}`);
+        if (d.modified.length > 0)
+          lines.push(`- Modified: ${d.modified.join(", ")}`);
+        if (d.deleted.length > 0)
+          lines.push(`- Deleted: ${d.deleted.join(", ")}`);
+      }
+    } else if (gitDiffText) {
+      lines.push("");
+      lines.push(
+        includeDiff === "patch"
+          ? "### Git Diff (patch)"
+          : "### Git Changes (stat — use `delegate_diff` for hunks)"
+      );
+      lines.push("```diff");
+      lines.push(gitDiffText);
+      lines.push("```");
+    }
+  }
+
+  return { isError: !ok, text: lines.join("\n") };
+}
+
+async function executeSingleAttempt(
+  binPath,
+  runOpts,
+  cwd,
+  timeoutSec,
+  onProgress
+) {
+  let tmpPromptFile = null;
+  let effectiveRunOpts = runOpts;
+  const rawMessage = String(runOpts.message || "");
+  if (rawMessage.length > 6000 || isWindowsCmdShim(binPath)) {
+    tmpPromptFile = path.join(
+      os.tmpdir(),
+      `aidel-prompt-${process.pid}-${crypto.randomBytes(4).toString("hex")}.md`
+    );
+    fs.writeFileSync(tmpPromptFile, rawMessage, "utf8");
+    effectiveRunOpts = {
+      ...runOpts,
+      files: [...(Array.isArray(runOpts.files) ? runOpts.files : []), tmpPromptFile],
+      message: "Follow all instructions in the attached prompt file.",
+    };
+  }
+
+  let stepCounter = 0;
+  const liveTools = new Map();
+  const handleLine = onProgress
+    ? (line) => {
+        if (!line.startsWith("{")) return;
+        try {
+          const evt = JSON.parse(line);
+          const t = String(evt.type || "").toLowerCase();
+          const pt = String(evt.part?.type || "").toLowerCase();
+          if (
+            t === "tool_use" ||
+            t === "tool" ||
+            pt === "tool" ||
+            pt === "tool-invocation" ||
+            pt === "tool_use"
+          ) {
+            const name =
+              evt.part?.tool || evt.part?.name || evt.tool || evt.name || "tool";
+            liveTools.set(name, (liveTools.get(name) || 0) + 1);
+            stepCounter += 1;
+            const summary = Array.from(liveTools.entries())
+              .map(([k, v]) => `${k}(${v})`)
+              .join(", ");
+            onProgress(
+              stepCounter,
+              `AI-Delegator [${runOpts.model || "default"}]: ${summary}`
+            );
+          }
+        } catch {
+          // ignore
+        }
+      }
+    : null;
+
+  const runtimePermsDisabled =
+    process.env.AI_DELEGATOR_DISABLE_RUNTIME_PERMS === "1" ||
+    process.env.AI_DELEGATOR_DISABLE_RUNTIME_PERMS === "true";
+  const spawnEnv = runtimePermsDisabled
+    ? undefined
+    : {
+        OPENCODE_CONFIG_CONTENT: JSON.stringify(
+          buildRuntimeOpenCodeConfig({
+            privacyProfile: runOpts.privacyProfile || "free",
+            readOnly: Boolean(runOpts.readOnly),
+          })
+        ),
+      };
+
+  try {
+    let execResult = await spawnCapture(binPath, buildRunArgs(effectiveRunOpts), {
+      cwd,
+      env: spawnEnv,
+      timeoutMs: Math.max(10, Number(timeoutSec) || 300) * 1000,
+      onStdoutLine: handleLine,
+    });
+
+    let retriedStandalone = false;
+    if (
+      execResult.code !== 0 &&
+      !effectiveRunOpts.standalone &&
+      !execResult.timedOut &&
+      looksLikeServiceConnectionError(execResult.stderr, execResult.stdout)
+    ) {
+      retriedStandalone = true;
+      execResult = await spawnCapture(
+        binPath,
+        buildRunArgs({ ...effectiveRunOpts, standalone: true }),
+        {
+          cwd,
+          env: spawnEnv,
+          timeoutMs: Math.max(10, Number(timeoutSec) || 300) * 1000,
+          onStdoutLine: handleLine,
+        }
+      );
+    }
+
+    const parsed = parseOpenCodeJsonOutput(execResult.stdout);
+    return { execResult, parsed, retriedStandalone };
+  } finally {
+    if (tmpPromptFile) {
+      try {
+        fs.rmSync(tmpPromptFile, { force: true });
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+export async function runDelegatedTask(options) {
+  const {
+    backend = "opencode",
+    message,
+    cwd,
+    sessionId,
+    fork = false,
+    model: requestedModel,
+    agent,
+    files,
+    title,
+    worktree: requestedWorktree,
+    archived = true,
+    autoApprove = true,
+    standalone =
+      process.env.AI_DELEGATOR_STANDALONE === "1" ||
+      process.env.AI_DELEGATOR_STANDALONE === "true" ||
+      process.env.OPENCODE_STANDALONE === "1" ||
+      process.env.OPENCODE_STANDALONE === "true",
+    includeDiff = "stat",
+    maxOutputChars = 4000,
+    timeoutSec = 300,
+    allowFallback = true,
+    maxRotations = Number(
+      process.env.AI_DELEGATOR_MAX_ROTATIONS || process.env.OPENCODE_MAX_ROTATIONS
+    ) || 6,
+    gitGate: requestedGitGate,
+    readOnly = false,
+    allowedPaths: requestedAllowedPaths,
+    verifyCmd: requestedVerifyCmd,
+    autoRollbackOnFail = false,
+    privacy: requestedPrivacy,
+    onProgress = null,
+    executor = executeSingleAttempt,
+    statePath = getRotationStatePath(),
+    snapshotsPath = getSnapshotsPath(),
+    locksDir = null,
+    discoveredFreeModels: injectedFreeModels,
+  } = options;
+
+  if (backend !== "opencode") {
+    return {
+      isError: true,
+      text: `Unsupported backend "${backend}". Currently supported: "opencode".`,
+    };
+  }
+
+  if (!message || typeof message !== "string" || !message.trim()) {
+    return { isError: true, text: "Task/message must be a non-empty string." };
+  }
+  for (const [label, val] of [
+    ["session_id", sessionId],
+    ["model", requestedModel],
+    ["agent", agent],
+    ["title", title],
+    ["worktree", typeof requestedWorktree === "string" ? requestedWorktree : null],
+  ]) {
+    if (val && String(val).trim().startsWith("-")) {
+      return {
+        isError: true,
+        text: `Invalid ${label}: value cannot start with '-' (${val}).`,
+      };
+    }
+  }
+  if (Array.isArray(files)) {
+    for (const f of files) {
+      if (typeof f !== "string" || !f.trim()) {
+        return {
+          isError: true,
+          text: `Invalid files entry: every entry must be a non-empty string.`,
+        };
+      }
+      if (f.trim().startsWith("-")) {
+        return {
+          isError: true,
+          text: `Invalid files entry (${f}): path cannot start with '-' (prefix with './' if it is a filename).`,
+        };
+      }
+    }
+  }
+
+  if (typeof cwd !== "string" || !cwd.trim() || !fs.existsSync(cwd)) {
+    return { isError: true, text: `Working directory does not exist: ${cwd}` };
+  }
+  try {
+    if (!fs.statSync(cwd).isDirectory()) {
+      return { isError: true, text: `Working directory path is not a directory: ${cwd}` };
+    }
+  } catch {
+    return { isError: true, text: `Cannot access working directory: ${cwd}` };
+  }
+  if (isDangerousCwd(cwd)) {
+    return {
+      isError: true,
+      text: `## AI-Delegator Result (DANGEROUS_CWD_BLOCKED)\nRefusing to run worker directly in filesystem root, OS directory, or user home directory: \`${cwd}\`. Pass a specific project directory instead.`,
+    };
+  }
+
+  // Resolve git repoRoot upfront so monorepo subdirectories inherit root `.ai-delegator.json` AND share the repo write lock!
+  const cwdIsGit = await isGitRepository(cwd);
+  const repoRoot = cwdIsGit ? await getGitTopLevel(cwd) : null;
+
+  const projectConfig = loadProjectConfig(cwd, repoRoot);
+  const privacyProfile = resolvePrivacyProfile({
+    requestedProfile: requestedPrivacy,
+    projectConfig,
+  });
+
+  if (privacyProfile !== "local" && Array.isArray(files) && files.length > 0) {
+    const secretFiles = files.filter((f) => isSecretFilePath(f, cwd));
+    if (secretFiles.length > 0) {
+      return {
+        isError: true,
+        text: `## AI-Delegator Result (SECRET_FILE_BLOCKED)\nRefusing to attach sensitive secret file(s) (${secretFiles.join(", ")}) under privacy profile \`${privacyProfile}\`. Use \`privacy: "local"\` with Ollama/LM Studio or omit secret files from \`files\`.`,
+      };
+    }
+  }
+
+  const hasExplicitWorktree =
+    requestedWorktree === true ||
+    (typeof requestedWorktree === "string" && requestedWorktree.trim().length > 0);
+  const effectiveGitGate = hasExplicitWorktree
+    ? "worktree"
+    : requestedGitGate || projectConfig.gitGate || "snapshot";
+  const effectiveAllowedPaths =
+    requestedAllowedPaths && requestedAllowedPaths.length > 0
+      ? requestedAllowedPaths
+      : projectConfig.allowedPaths || [];
+  const effectiveVerifyCmd = requestedVerifyCmd || null;
+  const securityNotices = [];
+  if (projectConfig._ignoredVerifyCmd) {
+    securityNotices.push(
+      "Ignored `verifyCmd` in project config for security (pass `verify_cmd` explicitly instead)."
+    );
+  }
+  const effectiveWorktree =
+    requestedWorktree !== undefined
+      ? requestedWorktree
+      : effectiveGitGate === "worktree"
+        ? true
+        : undefined;
+
+  const resolved = resolveOpenCodeBinary();
+  if (!resolved.path && executor === executeSingleAttempt) {
+    return { isError: true, text: resolved.error };
+  }
+
+  const autoDiscover =
+    privacyProfile === "free" &&
+    process.env.AI_DELEGATOR_AUTO_ROTATE_FREE !== "0" &&
+    process.env.OPENCODE_AUTO_ROTATE_FREE !== "0";
+
+  let discoveredFreeModels = injectedFreeModels || [];
+  if (
+    discoveredFreeModels.length === 0 &&
+    allowFallback &&
+    autoDiscover &&
+    !process.env.AI_DELEGATOR_FALLBACK_MODELS &&
+    !process.env.OPENCODE_FALLBACK_MODELS &&
+    !projectConfig.models &&
+    resolved.path &&
+    executor === executeSingleAttempt
+  ) {
+    discoveredFreeModels = await discoverFreeModels(resolved.path);
+  }
+
+  const fallbackEnv =
+    Array.isArray(projectConfig.models) && projectConfig.models.length > 0
+      ? projectConfig.models.join(",")
+      : process.env.AI_DELEGATOR_FALLBACK_MODELS ||
+        process.env.OPENCODE_FALLBACK_MODELS;
+
+  const rawPool = buildModelPool({
+    requestedModel,
+    fallbackModelsEnv: fallbackEnv,
+    discoveredFreeModels,
+    allowFallback,
+  });
+
+  const pool = filterModelsByPrivacy(rawPool, privacyProfile);
+
+  if (privacyProfile !== "free" && pool.length === 0) {
+    return {
+      isError: true,
+      text: [
+        `## AI-Delegator Result (PRIVACY_NO_ELIGIBLE_MODELS)`,
+        `Privacy profile \`${privacyProfile}\` blocked all configured models (${rawPool.length} checked) to prevent code from leaving allowed boundaries.`,
+        privacyProfile === "local"
+          ? `Configure a local model (e.g. \`ollama/qwen2.5-coder\`, \`lmstudio/...\`) via AI_DELEGATOR_FALLBACK_MODELS or \`.ai-delegator.json\`.`
+          : `Configure a non-free private API model via \`opencode auth login\` and AI_DELEGATOR_FALLBACK_MODELS or \`.ai-delegator.json\`.`,
+      ].join("\n"),
+    };
+  }
+
+  const needsWriteLock = !readOnly && !effectiveWorktree;
+  const lockTarget = repoRoot || cwd;
+  const releaseLock = needsWriteLock
+    ? acquireCwdWriteLock(lockTarget, { locksDir })
+    : () => {};
+  if (!releaseLock) {
+    return {
+      isError: true,
+      text: `## AI-Delegator Result (CONCURRENT_WRITE_LOCK)\nAnother mutating delegated task is already running in \`${lockTarget}\`. Wait for it to finish, use \`read_only: true\`, or pass \`git_gate: "worktree"\` for isolated parallel edits.`,
+    };
+  }
+
+  try {
+    let candidates = [];
+    let cooling = [];
+    if (pool.length === 0) {
+      candidates = [undefined];
+    } else {
+      const strategy = requestedModel
+        ? "priority"
+        : projectConfig.rotationStrategy || getRotationStrategy();
+      const q = getCandidateQueue(pool, {
+        strategy,
+        statePath,
+        advanceCursor: !requestedModel,
+      });
+      candidates = q.candidates;
+      cooling = q.cooling;
+    }
+
+    if (candidates.length === 0) {
+      const coolingLines = cooling.map(
+        (c) =>
+          `- \`${c.model}\`: cooldown ${formatDurationShort(c.remainingMs)} remaining (hits=${c.hits})`
+      );
+      return {
+        isError: true,
+        text: [
+          "## AI-Delegator Result (ALL_MODELS_EXHAUSTED)",
+          "All eligible worker models are currently on rate-limit/quota cooldown.",
+          "",
+          "### Cooling Models",
+          ...coolingLines,
+          "",
+          "Next steps: handle this task directly as the orchestrator, add another provider/model, or call `delegate_status(reset_cooldowns=true)`.",
+        ].join("\n"),
+      };
+    }
+
+    // Even if git_gate === "direct", still capture a lightweight pre-run check when read_only or allowed_paths is active!
+    const needsPostCheck = readOnly || effectiveAllowedPaths.length > 0;
+    const preGate =
+      effectiveGitGate === "direct" && !needsPostCheck
+        ? null
+        : await capturePreRunGate(cwd, {
+            mode:
+              effectiveGitGate === "worktree"
+                ? "worktree"
+                : effectiveGitGate === "direct"
+                  ? "check-only"
+                  : "snapshot",
+            storePath: snapshotsPath,
+          });
+
+    if (onProgress) {
+      onProgress(
+        0,
+        `Starting AI-Delegator [${backend}] (privacy=${privacyProfile}, gate=${effectiveGitGate})...`
+      );
+    }
+
+    const guardLines = [];
+    if (readOnly) {
+      guardLines.push(
+        "[READ-ONLY AUDIT — DO NOT MODIFY, CREATE, OR DELETE ANY FILES]"
+      );
+    }
+    if (preGate?.isGit) {
+      guardLines.push(
+        "[GIT GATEWAY: Do not run git push, git reset --hard, or git commit unless explicitly requested.]"
+      );
+    }
+    const effectiveMessage =
+      guardLines.length > 0 ? `${guardLines.join("\n")}\n${message}` : message;
+
+    const rotationHistory = [];
+    const safeMaxRotations =
+      Number.isFinite(Number(maxRotations)) && Number(maxRotations) > 0
+        ? Math.trunc(Number(maxRotations))
+        : 6;
+    const attemptsLimit = Math.max(1, Math.min(candidates.length, safeMaxRotations));
+    let finalAttempt = null;
+    let finalModel = candidates[0];
+    let allRotatableFailures = pool.length > 0;
+
+    for (let i = 0; i < attemptsLimit; i += 1) {
+      const candidateModel = candidates[i];
+      finalModel = candidateModel;
+
+      const attempt = await executor(
+        resolved.path,
+        {
+          message: effectiveMessage,
+          sessionId,
+          fork,
+          model: candidateModel,
+          agent,
+          files,
+          title,
+          worktree: effectiveWorktree,
+          archived,
+          autoApprove,
+          standalone,
+          privacyProfile,
+          readOnly,
+        },
+        cwd,
+        timeoutSec,
+        onProgress
+      );
+      finalAttempt = attempt;
+
+      const ok =
+        attempt.execResult.code === 0 &&
+        !attempt.execResult.timedOut &&
+        attempt.parsed.errors.length === 0;
+
+      if (ok) {
+        if (candidateModel) markModelSuccess(candidateModel, { statePath });
+        allRotatableFailures = false;
+        break;
+      }
+
+      const stderrClean = stripAnsi(attempt.execResult.stderr).trim();
+      const errParts = [...attempt.parsed.errors];
+      if (stderrClean) errParts.push(stderrClean);
+      if (
+        !attempt.parsed.parsedJson &&
+        errParts.length === 0 &&
+        attempt.parsed.finalText
+      ) {
+        errParts.push(attempt.parsed.finalText);
+      }
+      const combinedErr = errParts.join("\n");
+
+      if (
+        candidateModel &&
+        allowFallback &&
+        !attempt.execResult.timedOut &&
+        isRotatableModelError(combinedErr)
+      ) {
+        const cd = markModelCooldown(candidateModel, combinedErr, { statePath });
+        const remStr = formatDurationShort(cd.cooldownUntil - Date.now());
+        rotationHistory.push({
+          model: candidateModel,
+          reason: `rate-limit/quota, cooldown ${remStr}`,
+        });
+        continue;
+      }
+
+      allRotatableFailures = false;
+      break;
+    }
+
+    if (allRotatableFailures && rotationHistory.length === attemptsLimit) {
+      let exhaustedRollbackNote = null;
+      if (preGate && autoRollbackOnFail && preGate.mode === "snapshot") {
+        const partialGate = await evaluatePostRunGate(preGate, {
+          readOnly,
+          allowedPaths: effectiveAllowedPaths,
+        });
+        if (partialGate.delta.allChanged.length > 0) {
+          const rb = await rollbackGitSnapshot(cwd, preGate.snapshotId, {
+            storePath: snapshotsPath,
+            locksDir,
+            skipLock: needsWriteLock,
+          });
+          exhaustedRollbackNote = rb.isError
+            ? `AUTO_ROLLBACK failed: ${rb.text}`
+            : `AUTO_ROLLBACK: reverted partial worker edits (${partialGate.delta.allChanged.join(", ")}) to snapshot ${preGate.snapshotId}`;
+        }
+      }
+      const triedLines = rotationHistory.map(
+        (r) => `- \`${r.model}\`: ${r.reason}`
+      );
+      const alreadyCoolingLines = cooling.map(
+        (c) =>
+          `- \`${c.model}\`: already cooling (${formatDurationShort(c.remainingMs)} left)`
+      );
+      return {
+        isError: true,
+        text: [
+          "## AI-Delegator Result (ALL_MODELS_EXHAUSTED)",
+          `Tried ${attemptsLimit} worker model(s), all hit rate-limit/quota or unavailability errors.`,
+          ...(exhaustedRollbackNote ? ["", `- ${exhaustedRollbackNote}`] : []),
+          "",
+          "### Attempted & Cooling Models",
+          ...triedLines,
+          ...alreadyCoolingLines,
+          "",
+          "Next steps: handle this task directly as the orchestrator or wait for cooldown reset.",
+        ].join("\n"),
+      };
+    }
+
+    const gateEval = preGate
+      ? {
+          ...(await evaluatePostRunGate(preGate, {
+            readOnly,
+            allowedPaths: effectiveAllowedPaths,
+          })),
+          hasSnapshot: preGate.mode === "snapshot",
+        }
+      : null;
+
+    let inspectCwd = cwd;
+    if (gateEval?.detectedWorktree) {
+      inspectCwd = gateEval.evalCwd;
+      if (preGate?.repoRoot) {
+        const sub = path.relative(preGate.repoRoot, cwd);
+        if (sub && !sub.startsWith("..")) {
+          const wtSub = path.join(gateEval.evalCwd, sub);
+          if (fs.existsSync(wtSub)) inspectCwd = wtSub;
+        }
+      }
+    }
+
+    let verifyResult = null;
+    if (effectiveVerifyCmd) {
+      if (onProgress) onProgress(99, `Running verify_cmd: ${effectiveVerifyCmd}`);
+      verifyResult = await runVerifyCommand(effectiveVerifyCmd, inspectCwd);
+    }
+
+    let autoRolledBack = null;
+    const workerFailedWithEdits =
+      (finalAttempt.execResult.timedOut || finalAttempt.execResult.code !== 0) &&
+      (gateEval?.delta?.allChanged?.length ?? 0) > 0;
+    const shouldAutoRollback =
+      autoRollbackOnFail &&
+      preGate?.mode === "snapshot" &&
+      (gateEval?.readOnlyViolated ||
+        (gateEval?.scopeViolations?.length ?? 0) > 0 ||
+        (verifyResult !== null && !verifyResult.passed) ||
+        workerFailedWithEdits);
+
+    if (shouldAutoRollback) {
+      const rb = await rollbackGitSnapshot(cwd, preGate.snapshotId, {
+        storePath: snapshotsPath,
+        locksDir,
+        skipLock: needsWriteLock,
+      });
+      autoRolledBack = rb.isError
+        ? `attempted rollback failed: ${rb.text}`
+        : `reverted to snapshot ${preGate.snapshotId}`;
+    }
+
+    let gitDiffText = null;
+    if (includeDiff !== "none" && (!gateEval || gateEval.isGit)) {
+      const diffRes = await getGitDiffSummary(inspectCwd, {
+        mode: includeDiff === "patch" ? "patch" : "stat",
+        maxChars: includeDiff === "patch" ? Math.min(maxOutputChars, 6000) : 2500,
+      });
+      if (diffRes.isGitRepo) gitDiffText = diffRes.text;
+    }
+
+    const cachedUpdate = getCachedUpdateNotice({ privacyProfile });
+    const updateNoticeLine = cachedUpdate ? formatUpdateNoticeLine(cachedUpdate) : null;
+    if (executor === executeSingleAttempt) {
+      triggerBackgroundUpdateRefresh({ privacyProfile });
+    }
+
+    return formatCompactReport({
+      parsed: finalAttempt.parsed,
+      execResult: finalAttempt.execResult,
+      model: finalModel,
+      backend,
+      gitDiffText,
+      includeDiff,
+      maxOutputChars,
+      retriedStandalone: finalAttempt.retriedStandalone,
+      rotationHistory,
+      gateEval,
+      verifyResult,
+      autoRolledBack,
+      privacyProfile,
+      securityNotices,
+      updateNoticeLine,
+    });
+  } finally {
+    releaseLock();
+  }
+}
+
+export async function listWorkerModels(filter) {
+  const resolved = resolveOpenCodeBinary();
+  if (!resolved.path) return { isError: true, text: resolved.error };
+
+  const res = await fetchAllModelsRaw(resolved.path);
+  if (!res.ok) {
+    return {
+      isError: true,
+      text: `Failed to list worker models (exit ${res.code}):\n${truncateText(res.error, 1500)}`,
+    };
+  }
+
+  let lines = res.models;
+  const total = lines.length;
+  if (filter && String(filter).trim()) {
+    const q = String(filter).trim().toLowerCase();
+    lines = lines.filter((l) => l.toLowerCase().includes(q));
+  }
+
+  const maxLines = 120;
+  const truncated = lines.length > maxLines;
+  const shown = truncated ? lines.slice(0, maxLines) : lines;
+
+  const header = `AI-Delegator models (${shown.length} shown of ${total} total${
+    filter ? `, filter="${filter}"` : ""
+  }):`;
+
+  return {
+    isError: false,
+    text:
+      shown.length > 0
+        ? `${header}\n${shown.join("\n")}${
+            truncated
+              ? `\n... (${lines.length - maxLines} more; pass a narrower \`filter\`)`
+              : ""
+          }`
+        : `${header}\n(no matching models)`,
+  };
+}
+
+export async function getDelegatorStatus({
+  resetCooldowns = false,
+  checkUpdates = false,
+} = {}) {
+  const statePath = getRotationStatePath();
+  if (resetCooldowns) resetRotationCooldowns(statePath);
+
+  const resolved = resolveOpenCodeBinary();
+  const privacyProfile = resolvePrivacyProfile();
+  const lines = [
+    `## AI-Delegator Status (v2.5 — Hardened Gateway + Blob Snapshots + Update Check)`,
+    `- **platform:** ${process.platform} (${process.arch}) | **node:** ${process.version}`,
+    `- **backend:** \`opencode\` | **binary:** ${resolved.path ? `\`${resolved.path}\` (${resolved.source})` : `NOT FOUND (${resolved.error})`}`,
+    `- **privacy_profile:** \`${privacyProfile}\` | **rotation_strategy:** \`${getRotationStrategy()}\``,
+    `- **rotation_state_file:** \`${statePath}\``,
+    `- **git_snapshots_file:** \`${getSnapshotsPath()}\``,
+  ];
+
+  if (resetCooldowns) lines.push(`- **cooldowns_reset:** yes`);
+
+  const updateInfo = await checkForGitHubUpdate({
+    privacyProfile,
+    forceRefresh: Boolean(checkUpdates),
+  });
+  if (updateInfo.status === "ok") {
+    lines.push(
+      `- **github_updates:** ${
+        updateInfo.updateAvailable
+          ? `UPDATE AVAILABLE (\`v${updateInfo.currentVersion}\` -> \`v${updateInfo.latestVersion}\`, ${updateInfo.releaseUrl})`
+          : `up to date (\`v${updateInfo.currentVersion}\`, repo \`${updateInfo.repo}\`)`
+      }`
+    );
+  } else if (updateInfo.status === "disabled") {
+    lines.push(`- **github_updates:** disabled (privacy=\`${privacyProfile}\` or AI_DELEGATOR_NO_UPDATE_CHECK=1)`);
+  } else if (updateInfo.status === "unconfigured") {
+    lines.push(`- **github_updates:** local install (auto-enabled once cloned from GitHub or AI_DELEGATOR_GITHUB_REPO is set)`);
+  } else {
+    lines.push(`- **github_updates:** offline/unavailable (current \`v${updateInfo.currentVersion}\`)`);
+  }
+
+  let discoveredFreeModels = [];
+  if (resolved.path) {
+    const ver = await spawnCapture(resolved.path, ["--version"], {
+      timeoutMs: 10_000,
+    });
+    if (ver.code === 0 && ver.stdout.trim()) {
+      lines.push(`- **opencode_version:** \`${stripAnsi(ver.stdout).trim()}\``);
+    }
+
+    if (
+      privacyProfile === "free" &&
+      !process.env.AI_DELEGATOR_FALLBACK_MODELS &&
+      !process.env.OPENCODE_FALLBACK_MODELS &&
+      process.env.AI_DELEGATOR_AUTO_ROTATE_FREE !== "0" &&
+      process.env.OPENCODE_AUTO_ROTATE_FREE !== "0"
+    ) {
+      discoveredFreeModels = await discoverFreeModels(resolved.path);
+    }
+  }
+
+  if (updateInfo.updateAvailable) {
+    lines.push("");
+    lines.push("### Update Available");
+    lines.push(
+      `- ${formatUpdateNoticeLine({ ...updateInfo, installDir: PACKAGE_ROOT })}`
+    );
+  }
+
+  const pool = filterModelsByPrivacy(
+    buildModelPool({ discoveredFreeModels }),
+    privacyProfile
+  );
+  const state = loadRotationState(statePath);
+  const now = Date.now();
+
+  if (pool.length > 0) {
+    lines.push("");
+    lines.push(`### Model Rotation Pool (${pool.length} eligible)`);
+    for (let i = 0; i < pool.length; i += 1) {
+      const m = pool[i];
+      const cd = state.cooldowns[m];
+      const st = state.stats[m];
+      const runs = st?.runs ? `, runs=${st.runs}` : "";
+      if (cd && cd.cooldownUntil > now) {
+        const rem = formatDurationShort(cd.cooldownUntil - now);
+        lines.push(
+          `${i + 1}. \`${m}\` — **COOLDOWN** (${rem} left, hits=${cd.hits || 1}${runs})`
+        );
+      } else {
+        lines.push(`${i + 1}. \`${m}\` — **READY**${runs}`);
+      }
+    }
+  }
+
+  return { isError: !resolved.path, text: lines.join("\n") };
+}
+
+export { rollbackGitSnapshot };

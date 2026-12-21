@@ -1,0 +1,12 @@
+# AI-Delegator Policy (Git Gateway + Token Saver)
+
+Use `ai-delegator` (`delegate_task`, `delegate_continue`, `delegate_diff`, `delegate_rollback`, `delegate_models`, `delegate_status`) so you stay the **architect/reviewer** and offload heavy execution to worker CLIs (OpenCode).
+
+- **Delegate:** 3+ file features/refactors, boilerplate, test suites/fix loops, 5+ file codebase audits (`read_only: true`).
+- **Do directly:** 1–10 line edits in open files, architecture discussions, or when the user asks you to work directly.
+- **Maximize safety & savings:**
+  1. Don't pre-read large files before delegating — pass goal, hints, `allowed_paths`, and `verify_cmd` (runs independently) to `delegate_task`.
+  2. Keep `include_diff: "stat"`; call `delegate_diff` on any files flagged in **Git Gateway Alerts** (auth/security/migrations/large deletions/HEAD moved).
+  3. Reuse `session_id` with `delegate_continue` for fixes, or revert bad runs via `delegate_rollback`.
+  4. Rate limits rotate automatically; if `ALL_MODELS_EXHAUSTED` or `PRIVACY_NO_ELIGIBLE_MODELS`, handle directly and inform the user briefly.
+  5. If `UPDATE_AVAILABLE` appears in `delegate_status` or `delegate_task`, briefly tell the user that a newer version of AI-Delegator is available on GitHub and offer to update it.

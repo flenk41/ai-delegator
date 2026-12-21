@@ -1,0 +1,33 @@
+{
+  "$comment": "Hardening rules for OpenCode (auto-injected via OPENCODE_CONFIG_CONTENT and installed into ~/.config/opencode/opencode.json by AI-Delegator): blocks worker from reading secret files (.env, keys, credentials) or running destructive git/rm commands even under --auto.",
+  "permission": {
+    "read": {
+      "*": "allow",
+      "*.env": "deny",
+      "*.env.*": "deny",
+      "*.pem": "deny",
+      "*.key": "deny",
+      "*.p12": "deny",
+      "*.pfx": "deny",
+      "*id_rsa*": "deny",
+      "*id_ed25519*": "deny",
+      "*credentials.json": "deny",
+      "*auth.json": "deny",
+      "*.npmrc": "deny",
+      "*.netrc": "deny",
+      "*/.ssh/*": "deny",
+      "*/.aws/*": "deny"
+    },
+    "bash": {
+      "*": "allow",
+      "git push*": "deny",
+      "git reset --hard*": "deny",
+      "rm -rf /*": "deny",
+      "Remove-Item*-Recurse*-Force*": "deny",
+      "*cat *.env*": "deny",
+      "*type *.env*": "deny",
+      "*Get-Content*.env*": "deny",
+      "*printenv*": "deny"
+    }
+  }
+}

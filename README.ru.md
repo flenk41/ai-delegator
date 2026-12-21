@@ -1,0 +1,96 @@
+# AI-Delegator v2.5 (Hardened Gateway + Blob Snapshots + Проверка обновлений)
+
+🇷🇺 **Русский** | 🇬🇧 **[English](README.md)**
+
+Универсальный **MCP-сервер + кросс-клиентский плагин** без внешних зависимостей (Node.js ESM), который позволяет сильной AI-модели оставаться **архитектором и ревьюером**, а тяжёлую работу (чтение десятков файлов, многофайловую реализацию, тесты, аудит) делегировать воркеру (**OpenCode CLI**) через **Hardened Git Safety Gateway**.
+
+Работает в **Antigravity**, **Cursor**, **Claude Code**, **Claude Desktop**, **Windsurf**, **VS Code (Copilot)**, **Cline**, **Roo Code** и любом другом MCP-клиенте.
+
+> **Результаты реальных замеров:** **−68%…−95% токенов сильной модели** и **−89% tool calls** на больших задачах (19–24 файла) при **\$0.00** стоимости воркера — подробные таблицы и графики в **[BENCHMARKS.ru.md](BENCHMARKS.ru.md)** (🇬🇧 [BENCHMARKS.md](BENCHMARKS.md)).
+
+---
+
+## Установка за 1 сообщение вашему ИИ
+
+Просто отправьте своему ИИ-агенту (Antigravity, Cursor, Windsurf, VS Code Copilot и др.):
+
+> *«Установи плагин AI-Delegator из `https://github.com/<owner>/ai-delegator`, следуя инструкции в `INSTALL_FOR_AI.ru.md`.»*
+
+Полная пошаговая инструкция для ИИ-агентов (установка + обновление): **[INSTALL_FOR_AI.ru.md](INSTALL_FOR_AI.ru.md)** (🇬🇧 [INSTALL_FOR_AI.md](INSTALL_FOR_AI.md)).
+
+### Ручная установка (2 команды, `npm install` не нужен)
+
+Требования: **Node.js >= 18** и установленный **OpenCode** (Desktop или CLI).
+
+```bash
+git clone https://github.com/<owner>/ai-delegator.git ~/.ai-delegator
+node ~/.ai-delegator/bin/install.mjs --target all
+```
+
+*(Windows PowerShell: `git clone https://github.com/<owner>/ai-delegator.git "$env:USERPROFILE\.ai-delegator"; node "$env:USERPROFILE\.ai-delegator\bin\install.mjs" --target all`)*
+
+После установки перезапустите клиент (в Antigravity включите **AI-Delegator** в Plugins Manager).
+
+---
+
+## Ключевые возможности
+
+- **Сжатие токенов:** парсит JSONL-стрим воркера и возвращает оркестратору только `session_id`, счётчики инструментов, статистику токенов воркера, краткое резюме и `git diff --stat`.
+- **Hardened Safety Gateway (`src/git-gate.mjs`):**
+  - Git-native трекер (`git status --porcelain -z -uall` + `-c core.quotepath=false`) — без проблем с кириллицей, пробелами, `git mv`, коммитами воркера (`headMoved`) и пустыми `git init`-репозиториями (unborn HEAD).
+  - Бинарно-безопасный хирургический **`delegate_rollback`** — сохраняет ваш staged-индекс и незакоммиченные правки, хранит большие pre-dirty файлы (>256 КБ, по умолчанию до 100 МБ, настраивается через `AI_DELEGATOR_MAX_BACKUP_MB`) в контент-адресуемом blob-хранилище с авто-GC, и работает **как в git-репозиториях, так и в обычных не-git папках** (трекер до **50 000 файлов**).
+  - Независимая проверка **`verify_cmd`** (воркер не может её подделать; `verifyCmd` из недоверенного `.ai-delegator.json` заблокирован от RCE) + **`auto_rollback_on_fail`** (откатывает провальные, таймаутные и прерванные правки).
+  - Fail-closed `allowed_paths`, `read_only`, `worktree`, алерты на чувствительные пути (`auth`/`billing`/`checkout`/`migrations`/`.env`/`package.json`/workflows), `large_deletions`, `GIT_HEAD_MOVED`, межпроцессный lockfile.
+- **Авто-ротация моделей (`src/rotation.mjs`):**
+  - Общий межклиентский кэш cooldown (`priority` или `round-robin`), автоматический обход `429`/лимитов без ложных срабатываний на текст ответа.
+- **Приватность и runtime-защита OpenCode (`src/privacy.mjs`, `src/opencode.mjs`):**
+  - Строго монотонная и fail-closed приватность (`local > private > free`) с наследованием корневого `.ai-delegator.json` в монорепозиториях.
+  - Автоматическая инъекция `OPENCODE_CONFIG_CONTENT` при каждом запуске + безопасный мерж в `~/.config/opencode/opencode.json` (запрет чтения `.env`/ключей/`credentials.json`, запрет `git push`/`git reset --hard`/`rm -rf /`, а при `read_only: true` — запрет `edit`/`write`/`patch` на уровне движка OpenCode).
+- **Проверка обновлений на GitHub (`src/updater.mjs`):**
+  - Неблокирующая проверка новых версий на GitHub (автоопределение `origin` после `git clone` или `AI_DELEGATOR_GITHUB_REPO`, кэш 12 часов).
+  - Когда выходит новая версия, в `delegate_status` / `delegate_task` появляется `UPDATE_AVAILABLE`, и ИИ вежливо предупреждает пользователя и предлагает обновиться.
+  - Никогда не скачивает и не запускает код автоматически; полностью отключается в `privacy: "local"` или при `AI_DELEGATOR_NO_UPDATE_CHECK=1`.
+
+---
+
+## MCP-инструменты
+
+| Инструмент | Назначение |
+| :--- | :--- |
+| `delegate_task` | Делегировать разработку, рефакторинг, тесты или аудит через Safety Gateway |
+| `delegate_continue` | Продолжить сессию воркера по `session_id` для точечных правок |
+| `delegate_diff` | Получить экономный `git diff` (`stat`, `patch`, `untracked`) по выбранным файлам |
+| `delegate_rollback` | Хирургический откат к снапшоту (git и не-git папки, бинарно-безопасный) |
+| `delegate_models` | Список доступных моделей воркера с фильтром |
+| `delegate_status` | Статус бэкенда, приватности, пула моделей, cooldown и обновлений на GitHub (`check_updates: true`) |
+
+---
+
+## Пример `.ai-delegator.json` (настройки на уровне проекта)
+
+```json
+{
+  "privacy": "local",
+  "gitGate": "snapshot",
+  "allowedPaths": ["src/", "test/"],
+  "models": ["ollama/qwen2.5-coder:14b"]
+}
+```
+
+## Контрибьюция, форки и проверка безопасности
+
+- **Форки и Pull Request приветствуются!** Вы можете форкать этот репозиторий, вносить свои доработки и отправлять их через **Pull Request**.
+- **Строгая ручная проверка автором:** **ВСЕ коммиты и Pull Request от других пользователей принимает лично автор проекта и тщательно проверяет каждую строку на наличие скрытых инструкций (prompt injection), обфускации, несанкционированных правок правил и бэкдоров.**
+- Подробные правила: **[CONTRIBUTING.md](CONTRIBUTING.md)**.
+
+## Тесты и бенчмарки
+
+```bash
+npm test
+```
+
+Подробные замеры и графики: **[BENCHMARKS.ru.md](BENCHMARKS.ru.md)** (🇬🇧 [BENCHMARKS.md](BENCHMARKS.md)).
+
+## Лицензия
+
+**Modified MIT License (No Anthropic)** — свободное использование, модификация, форки и распространение на условиях MIT **для всех, кроме Anthropic, PBC и её аффилированных структур**. Полный текст в **[LICENSE](LICENSE)**.
