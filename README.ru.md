@@ -1,5 +1,13 @@
 # AI-Delegator v2.6 (Anti-Miss Review) — Hardened Gateway + Blob Snapshots + Проверка обновлений
 
+<p align="center">
+  <img width="640" height="640" alt="photo_2026-12-10_13-41-33" src="https://github.com/user-attachments/assets/f34d615a-f335-48f4-91c1-42fca5b362ab" />
+</p>
+
+<p align="center">
+  <a href="https://t.me/NETCORPS">My Telegram Channel: @NeT CORP</a>
+</p>
+
 <img width="1318" height="874" alt="image" src="https://github.com/user-attachments/assets/467a5314-1a29-4c54-bb1c-22b439e02fe3" />
 
 
