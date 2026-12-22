@@ -1,5 +1,7 @@
 # AI-Delegator v2.6 (Anti-Miss Review) — Hardened Gateway + Blob Snapshots + Проверка обновлений
 
+<img width="1202" height="812" alt="image" src="https://github.com/user-attachments/assets/ab7f5696-9b70-43eb-8950-4d275d224231" />
+
 🇷🇺 **Русский** | 🇬🇧 **[English](README.md)**
 
 Универсальный **MCP-сервер + кросс-клиентский плагин** без внешних зависимостей (Node.js ESM), который позволяет сильной AI-модели оставаться **архитектором и ревьюером**, а тяжёлую работу (чтение десятков файлов, многофайловую реализацию, тесты, аудит) делегировать воркеру (**OpenCode CLI**) через **Hardened Git Safety Gateway**.
