@@ -1,6 +1,7 @@
 # AI-Delegator v2.6 (Anti-Miss Review) — Hardened Gateway + Blob Snapshots + Проверка обновлений
 
-<img width="875" height="565" alt="image" src="https://github.com/user-attachments/assets/6f3f476a-6296-4c58-9759-5b1bbce312e0" />
+<img width="1318" height="874" alt="image" src="https://github.com/user-attachments/assets/467a5314-1a29-4c54-bb1c-22b439e02fe3" />
+
 
 
 🇷🇺 **Русский** | 🇬🇧 **[English](README.md)**
