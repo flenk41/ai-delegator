@@ -7,7 +7,7 @@
 </p>
 
 
-<img width="1200" height="820" alt="image" src="https://github.com/user-attachments/assets/e97581e5-4c83-4e64-b76e-63580a0b030a" />
+<img width="875" height="565" alt="image" src="https://github.com/user-attachments/assets/d8ae0d3a-667a-443f-8b96-025fa84ed199" />
 
 # AI-Delegator v2.6 (Anti-Miss Review) — Hardened Gateway + Blob Snapshots + Auto-Update Check
 
