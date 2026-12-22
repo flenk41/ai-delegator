@@ -39,6 +39,14 @@ export function getRotationStatePath() {
   return path.join(baseCache, "ai-delegator", "rotation-state.json");
 }
 
+export function getStateDir(statePath = getRotationStatePath()) {
+  return path.dirname(statePath);
+}
+
+export function getReportsDir(statePath = getRotationStatePath()) {
+  return path.join(getStateDir(statePath), "reports");
+}
+
 export function loadRotationState(statePath = getRotationStatePath()) {
   try {
     if (fs.existsSync(statePath)) {

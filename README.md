@@ -1,4 +1,4 @@
-# AI-Delegator v2.5 (Hardened Gateway + Blob Snapshots + Auto-Update Check)
+# AI-Delegator v2.6 (Anti-Miss Review) — Hardened Gateway + Blob Snapshots + Auto-Update Check
 
 🇬🇧 **English** | 🇷🇺 **[Русский](README.ru.md)**
 
@@ -50,6 +50,11 @@ After installation, restart your MCP client (in Antigravity, enable **AI-Delegat
   - Non-blocking GitHub update check (auto-detects `origin` after `git clone` or `AI_DELEGATOR_GITHUB_REPO`, 12-hour cache).
   - When a new version is published, `UPDATE_AVAILABLE` is surfaced in `delegate_status` / `delegate_task` so your AI notifies you and offers to update.
   - Never auto-downloads or auto-executes code; completely disabled under `privacy: "local"` or `AI_DELEGATOR_NO_UPDATE_CHECK=1`.
+- **Anti-Miss Review v2.6 (`src/review.mjs`, `src/reports.mjs`):**
+  - **Full report persistence (always on):** untruncated worker summaries are saved to `<state dir>/reports/<report_id>.md` (newest 50 kept). Compact output shows `report_id`; truncated summaries point to `delegate_report(report_id="...")`.
+  - **Strong-model spot-check hints (always on):** scans changed files (or all git-tracked source files for `read_only` audits) for money/auth/crypto/exec/fs/sql hotspots and recommends the top 5 files to review directly.
+  - **Coverage checklist (opt-in `checklist: true` or custom `string[]`):** asks the worker for a `COVERAGE:` block (`FILES_READ` + `CATEGORY <name>: CHECKED - ...`) and alerts on `COVERAGE GAP` for unread in-scope files or unreported categories.
+  - **Multi-model cross-check (opt-in `cross_check: 2..3`, requires `read_only: true`):** runs the same audit sequentially on distinct models, merges numbered/bulleted findings with `[k/N]` agreement and `[only <model>] (needs review)` tags, saves a merged report, and sums worker tokens. Combine with `checklist: true` for important audits.
 
 ---
 
@@ -63,6 +68,11 @@ After installation, restart your MCP client (in Antigravity, enable **AI-Delegat
 | `delegate_rollback` | Surgical binary-safe rollback to snapshot (git repos and non-git directories) |
 | `delegate_models` | List available worker models with optional substring filter |
 | `delegate_status` | Show backend, binary, privacy profile, rotation pool, cooldowns, and GitHub updates (`check_updates: true`) |
+| `delegate_report` | Read a saved full worker/cross-check report by `report_id` (`offset`, `max_chars` 500–20000, optional case-insensitive `grep`) |
+
+### `delegate_task` Anti-Miss Options
+- **`checklist`** (`boolean | string[]`, default `false`): `true` uses the default categories (`injection`, `auth-session`, `crypto-secrets`, `money-arithmetic`, `concurrency-async`, `authorization-idor`, `input-validation-redos`, `error-handling-info-leak`, `file-path-traversal`, `business-logic`); pass a `string[]` for custom categories. Appends coverage instructions to the worker prompt and emits `coverage` + `COVERAGE GAP` alerts.
+- **`cross_check`** (`integer` 1–3, default `1` = off): valid only with `read_only: true`. `cross_check: 2` or `3` runs the same task on distinct eligible models (respecting privacy/cooldowns/rotation) and returns a `### Cross-Check (N models)` section plus a saved merged report. Use `cross_check: 2` with `checklist: true` for important audits.
 
 ---
 

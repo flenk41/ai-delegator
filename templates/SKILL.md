@@ -18,9 +18,14 @@ Call `delegate_task`:
 - **`verify_cmd`**: exact test/build command (e.g. `npm test`) — executed independently after the worker finishes.
 - **`read_only: true`** for codebase audits; **`allowed_paths`** to restrict edit scope; **`worktree: true`** for isolated experimental branches; **`auto_rollback_on_fail: true`** to auto-revert failed/timed-out edits.
 - **`include_diff`**: keep `"stat"` (default) to save tokens.
+- **`timeout_sec`**: defaults to `150` (safely inside 180s MCP client timeouts). Split massive tasks into focused chunks so workers finish cleanly without tripping client timeouts or holding write locks.
+- **`checklist: true`** (or a string[] of custom categories) to request a `COVERAGE:` block and emit `COVERAGE GAP` alerts for unread files/unreported categories.
+- **`cross_check: 2`** (valid only with `read_only: true`) to run the same audit on distinct models and merge findings; pair with `checklist: true` for important audits (e.g. `cross_check: 2, checklist: true`).
 
 ## Step 3: Review & Iterate Economically
-1. Inspect **Git Gateway Alerts** (sensitive files, deletions, scope violations, `GIT_HEAD_MOVED`) and **Independent Verification**.
-2. Call `delegate_diff(cwd, paths=[...], mode="patch")` only on critical/flagged files.
-3. Send targeted fixes via `delegate_continue(session_id=..., cwd=..., message=...)`, or surgically revert via `delegate_rollback(cwd, snapshot_id=...)`.
-4. If `UPDATE_AVAILABLE` appears in tool output, briefly let the user know that a newer AI-Delegator release is on GitHub and offer to run the update command.
+1. Inspect **Git Gateway Alerts** (sensitive files, deletions, scope violations, `GIT_HEAD_MOVED`, `COVERAGE GAP`) and **Independent Verification**.
+2. On the **Recommended Strong-Model Spot-Check** list or any **COVERAGE GAP**, the orchestrator reviews the listed files directly (`delegate_diff` for changed ones) before accepting worker output.
+3. Full worker summaries are always saved; use `delegate_report(report_id=..., offset=..., max_chars=..., grep=...)` instead of re-running the worker when you need untruncated detail.
+4. Call `delegate_diff(cwd, paths=[...], mode="patch")` only on critical/flagged files.
+5. Send targeted fixes via `delegate_continue(session_id=..., cwd=..., message=...)`, or surgically revert via `delegate_rollback(cwd, snapshot_id=...)`.
+6. If `UPDATE_AVAILABLE` appears in tool output, briefly let the user know that a newer AI-Delegator release is on GitHub and offer to run the update command.

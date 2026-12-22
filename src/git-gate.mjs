@@ -20,7 +20,7 @@ const IGNORED_DIRS = new Set([
   ".vscode",
 ]);
 
-const HIGH_RISK_PATH_PATTERNS = [
+export const HIGH_RISK_PATH_PATTERNS = [
   /(^|\/)(auth|security|rbac|acl|permission|oauth|jwt|crypto|secret|token)/i,
   /(^|\/)(payment|billing|stripe|checkout|invoice)/i,
   /(^|\/)(migration|migrations|schema\.sql|prisma\/migrations)/i,

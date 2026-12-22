@@ -130,7 +130,7 @@ test("MCP stdio server completes initialize, tools/list, prompts/list, and ping"
       clientInfo: { name: "test", version: "1.0" },
     });
     assert.equal(init.result.serverInfo.name, "ai-delegator");
-    assert.equal(init.result.serverInfo.version, "2.5.0");
+    assert.equal(init.result.serverInfo.version, "2.6.0");
 
     child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
 
@@ -144,6 +144,7 @@ test("MCP stdio server completes initialize, tools/list, prompts/list, and ping"
         "delegate_rollback",
         "delegate_models",
         "delegate_status",
+        "delegate_report",
       ]
     );
 

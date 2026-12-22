@@ -1,4 +1,4 @@
-# AI-Delegator v2.5 (Hardened Gateway + Blob Snapshots + Проверка обновлений)
+# AI-Delegator v2.6 (Anti-Miss Review) — Hardened Gateway + Blob Snapshots + Проверка обновлений
 
 🇷🇺 **Русский** | 🇬🇧 **[English](README.md)**
 
@@ -50,6 +50,11 @@ node ~/.ai-delegator/bin/install.mjs --target all
   - Неблокирующая проверка новых версий на GitHub (автоопределение `origin` после `git clone` или `AI_DELEGATOR_GITHUB_REPO`, кэш 12 часов).
   - Когда выходит новая версия, в `delegate_status` / `delegate_task` появляется `UPDATE_AVAILABLE`, и ИИ вежливо предупреждает пользователя и предлагает обновиться.
   - Никогда не скачивает и не запускает код автоматически; полностью отключается в `privacy: "local"` или при `AI_DELEGATOR_NO_UPDATE_CHECK=1`.
+- **Anti-Miss Review v2.6 (`src/review.mjs`, `src/reports.mjs`):**
+  - **Полное сохранение отчётов (всегда включено):** нетронутые (без обрезки) резюме воркера сохраняются в `<state dir>/reports/<report_id>.md` (хранятся 50 последних). В компактном выводе показывается `report_id`; при обрезке выводится подсказка `delegate_report(report_id="...")`.
+  - **Подсказки spot-check для сильной модели (всегда включено):** сканирует изменённые файлы (или все git-отслеживаемые исходники при `read_only`) на категории money/auth/crypto/exec/fs/sql и рекомендует топ-5 файлов для прямой проверки.
+  - **Чек-лист покрытия (опционально `checklist: true` или свой `string[]`):** просит воркера вернуть блок `COVERAGE:` (`FILES_READ` + `CATEGORY <name>: CHECKED - ...`) и выдаёт алерты `COVERAGE GAP` для непрочитанных файлов или непроверенных категорий.
+  - **Кросс-проверка несколькими моделями (опционально `cross_check: 2..3`, только при `read_only: true`):** последовательно запускает тот же аудит на разных моделях, объединяет нумерованные/маркированные находки с тегами `[k/N]` и `[only <model>] (needs review)`, сохраняет объединённый отчёт и суммирует токены воркеров. Для важных аудитов используйте вместе с `checklist: true`.
 
 ---
 
@@ -63,6 +68,11 @@ node ~/.ai-delegator/bin/install.mjs --target all
 | `delegate_rollback` | Хирургический откат к снапшоту (git и не-git папки, бинарно-безопасный) |
 | `delegate_models` | Список доступных моделей воркера с фильтром |
 | `delegate_status` | Статус бэкенда, приватности, пула моделей, cooldown и обновлений на GitHub (`check_updates: true`) |
+| `delegate_report` | Чтение сохранённого полного отчёта по `report_id` (`offset`, `max_chars` 500–20000, опциональный `grep` без учёта регистра) |
+
+### Опции Anti-Miss для `delegate_task`
+- **`checklist`** (`boolean | string[]`, по умолчанию `false`): `true` — категории по умолчанию (`injection`, `auth-session`, `crypto-secrets`, `money-arithmetic`, `concurrency-async`, `authorization-idor`, `input-validation-redos`, `error-handling-info-leak`, `file-path-traversal`, `business-logic`); можно передать свой `string[]`. Добавляет в промпт воркера требования покрытия и выдаёт `coverage` + алерты `COVERAGE GAP`.
+- **`cross_check`** (`integer` 1–3, по умолчанию `1` = выкл): допустимо только с `read_only: true`. `cross_check: 2` или `3` запускает тот же аудит на разных подходящих моделях (с учётом privacy/cooldown/ротации) и возвращает секцию `### Cross-Check (N models)` + сохранённый объединённый отчёт. Для важных аудитов используйте `cross_check: 2` вместе с `checklist: true`.
 
 ---
 

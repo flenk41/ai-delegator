@@ -1,5 +1,6 @@
 import { createInterface } from "node:readline";
 import { releaseAllProcessLocks } from "./git-gate.mjs";
+import { getReport } from "./reports.mjs";
 import {
   getDelegatorStatus,
   getGitDiffSummary,
@@ -10,7 +11,7 @@ import {
 
 const SERVER_INFO = {
   name: "ai-delegator",
-  version: "2.5.0",
+  version: "2.6.0",
 };
 
 const SUPPORTED_PROTOCOLS = new Set([
@@ -50,11 +51,34 @@ export const TOOLS = [
         privacy: { type: "string", enum: ["free", "private", "local"], description: "Model privacy profile." },
         include_diff: { type: "string", enum: ["stat", "patch", "none"], default: "stat" },
         max_output_chars: { type: "integer", minimum: 500, maximum: 20000, default: 4000 },
-        timeout_sec: { type: "integer", minimum: 10, maximum: 1800, default: 300 },
+        timeout_sec: {
+          type: "integer",
+          minimum: 10,
+          maximum: 1800,
+          default: 150,
+          description: "Per-run timeout in seconds (default 150s to stay safely under 180s MCP client call timeouts).",
+        },
         archived: { type: "boolean", default: true },
         auto_approve: { type: "boolean", default: true },
         standalone: { type: "boolean", default: false },
         allow_fallback: { type: "boolean", default: true },
+        checklist: {
+          oneOf: [
+            { type: "boolean" },
+            { type: "array", items: { type: "string" } },
+          ],
+          default: false,
+          description:
+            "Opt-in coverage checklist: true => default security/bug categories, or custom string[] categories. Appends COVERAGE requirements to worker prompt and reports coverage gaps.",
+        },
+        cross_check: {
+          type: "integer",
+          minimum: 1,
+          maximum: 3,
+          default: 1,
+          description:
+            "Opt-in multi-model audit (1 = off; 2 or 3 runs the same read_only task on distinct models, merges findings, saves merged report). Requires read_only=true.",
+        },
       },
     },
   },
@@ -81,8 +105,29 @@ export const TOOLS = [
         privacy: { type: "string", enum: ["free", "private", "local"] },
         include_diff: { type: "string", enum: ["stat", "patch", "none"], default: "stat" },
         max_output_chars: { type: "integer", minimum: 500, maximum: 20000, default: 4000 },
-        timeout_sec: { type: "integer", minimum: 10, maximum: 1800, default: 300 },
+        timeout_sec: {
+          type: "integer",
+          minimum: 10,
+          maximum: 1800,
+          default: 150,
+          description: "Per-run timeout in seconds (default 150s to stay safely under 180s MCP client call timeouts).",
+        },
         allow_fallback: { type: "boolean", default: true },
+        checklist: {
+          oneOf: [
+            { type: "boolean" },
+            { type: "array", items: { type: "string" } },
+          ],
+          default: false,
+          description: "Opt-in coverage checklist (true => default categories, or custom string[]).",
+        },
+        cross_check: {
+          type: "integer",
+          minimum: 1,
+          maximum: 3,
+          default: 1,
+          description: "Opt-in multi-model cross-check (1 = off, 2-3 models; requires read_only=true).",
+        },
       },
     },
   },
@@ -140,6 +185,22 @@ export const TOOLS = [
       },
     },
   },
+  {
+    name: "delegate_report",
+    description:
+      "Read the full untruncated worker summary saved for a delegation run (or cross-check merged report) by report_id, with optional offset, max_chars, and case-insensitive grep.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["report_id"],
+      properties: {
+        report_id: { type: "string", description: "Report ID shown as report_id in compact results." },
+        offset: { type: "integer", minimum: 0, default: 0, description: "Character offset into the report." },
+        max_chars: { type: "integer", minimum: 500, maximum: 20000, default: 4000 },
+        grep: { type: "string", description: "Optional case-insensitive substring filter (returns only matching lines)." },
+      },
+    },
+  },
 ];
 
 export const PROMPTS = [
@@ -171,11 +232,13 @@ async function handleToolCall(name, args = {}, { onProgress = null } = {}) {
         privacy: args.privacy,
         includeDiff: args.include_diff ?? "stat",
         maxOutputChars: args.max_output_chars ?? 4000,
-        timeoutSec: args.timeout_sec ?? 300,
+        timeoutSec: args.timeout_sec ?? 150,
         archived: args.archived ?? true,
         autoApprove: args.auto_approve ?? true,
         standalone: args.standalone,
         allowFallback: args.allow_fallback ?? true,
+        checklist: args.checklist ?? false,
+        crossCheck: args.cross_check ?? 1,
         onProgress,
       });
 
@@ -195,8 +258,10 @@ async function handleToolCall(name, args = {}, { onProgress = null } = {}) {
         privacy: args.privacy,
         includeDiff: args.include_diff ?? "stat",
         maxOutputChars: args.max_output_chars ?? 4000,
-        timeoutSec: args.timeout_sec ?? 300,
+        timeoutSec: args.timeout_sec ?? 150,
         allowFallback: args.allow_fallback ?? true,
+        checklist: args.checklist ?? false,
+        crossCheck: args.cross_check ?? 1,
         onProgress,
       });
 
@@ -225,6 +290,14 @@ async function handleToolCall(name, args = {}, { onProgress = null } = {}) {
       return getDelegatorStatus({
         resetCooldowns: Boolean(args.reset_cooldowns),
         checkUpdates: Boolean(args.check_updates),
+      });
+
+    case "delegate_report":
+      return getReport({
+        reportId: args.report_id,
+        offset: args.offset ?? 0,
+        maxChars: args.max_chars ?? 4000,
+        grep: args.grep,
       });
 
     default:

@@ -38,6 +38,17 @@ import {
   PACKAGE_ROOT,
   triggerBackgroundUpdateRefresh,
 } from "./updater.mjs";
+import { getReport, makeReportId, saveReport } from "./reports.mjs";
+import {
+  buildChecklistPrompt,
+  computeCoverageGaps,
+  DEFAULT_CHECKLIST_CATEGORIES,
+  detectReviewHotspots,
+  listSourceFiles,
+  mergeFindings,
+  normalizeChecklist,
+  parseCoverageBlock,
+} from "./review.mjs";
 
 const ANSI_REGEX =
   // eslint-disable-next-line no-control-regex
@@ -50,12 +61,17 @@ export function stripAnsi(text) {
   return String(text ?? "").replace(ANSI_REGEX, "");
 }
 
-export function truncateText(text, maxChars) {
+export function truncateText(text, maxChars, options = {}) {
   const clean = String(text ?? "").trim();
   if (!maxChars || maxChars <= 0 || clean.length <= maxChars) {
     return clean;
   }
   const omitted = clean.length - maxChars;
+  const reportId =
+    typeof options === "string" ? options : options && typeof options === "object" ? options.reportId : null;
+  if (reportId) {
+    return `${clean.slice(0, maxChars)}\n\n... [truncated ${omitted} chars - full text: delegate_report(report_id="${reportId}")]`;
+  }
   return `${clean.slice(0, maxChars)}\n\n... [truncated ${omitted} chars to save context tokens]`;
 }
 
@@ -241,7 +257,7 @@ export function spawnCapture(command, args, options = {}) {
   const {
     cwd,
     env,
-    timeoutMs = 300_000,
+    timeoutMs = 150_000,
     maxBufferBytes = 10 * 1024 * 1024,
     shell = false,
     onStdoutLine = null,
@@ -385,6 +401,7 @@ export function parseOpenCodeJsonOutput(stdout) {
   let sessionId = null;
   const textParts = [];
   const toolCounts = new Map();
+  const readFiles = [];
   const errors = [];
   let tokens = { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 };
   let totalCost = 0;
@@ -421,6 +438,30 @@ export function parseOpenCodeJsonOutput(stdout) {
     ) {
       const toolName = part.tool || part.name || evt.tool || evt.name || "tool";
       toolCounts.set(toolName, (toolCounts.get(toolName) || 0) + 1);
+      if (/^read(?:[_-]?file)?$/i.test(String(toolName).trim())) {
+        const containers = [
+          part.state?.input,
+          part.input,
+          part.args,
+          part.arguments,
+          part.state,
+          evt.state?.input,
+          evt.input,
+          evt.args,
+          evt.arguments,
+          evt.properties?.input,
+          evt,
+        ];
+        for (const container of containers) {
+          if (!container || typeof container !== "object") continue;
+          for (const key of ["filePath", "file_path", "filepath", "path", "file", "target_file"]) {
+            const val = container[key];
+            if (typeof val === "string" && val.trim()) {
+              readFiles.push(val.trim());
+            }
+          }
+        }
+      }
     } else if (
       evtType === "step_finish" ||
       evtType === "step-finish" ||
@@ -462,6 +503,7 @@ export function parseOpenCodeJsonOutput(stdout) {
     sessionId,
     finalText,
     toolCounts: Object.fromEntries(toolCounts.entries()),
+    readFiles: [...new Set(readFiles)],
     tokens,
     totalCost,
     lastFinishReason,
@@ -811,6 +853,10 @@ export function formatCompactReport({
   privacyProfile = "free",
   securityNotices = [],
   updateNoticeLine = null,
+  reportId = null,
+  hotspots = [],
+  coverageLine = null,
+  extraAlerts = [],
 }) {
   const lines = [];
   const gateFailed =
@@ -831,6 +877,12 @@ export function formatCompactReport({
     lines.push(
       `- **session_id:** \`${parsed.sessionId}\` (use \`delegate_continue\` for follow-ups)`
     );
+  }
+  if (reportId) {
+    lines.push(`- **report_id:** \`${reportId}\``);
+  }
+  if (coverageLine) {
+    lines.push(`- **coverage:** ${coverageLine}`);
   }
   lines.push(
     `- **status:** backend=\`${backend}\`, exit=${execResult.code}${execResult.timedOut ? " (TIMED OUT)" : ""}, duration=${durationSec}s${retriedStandalone ? ", standalone-fallback" : ""}, privacy=\`${privacyProfile}\``
@@ -894,6 +946,9 @@ export function formatCompactReport({
   for (const notice of securityNotices) {
     alerts.push(`SECURITY_NOTICE: ${notice}`);
   }
+  for (const extra of extraAlerts) {
+    if (extra) alerts.push(extra);
+  }
   if (updateNoticeLine) {
     alerts.push(updateNoticeLine);
   }
@@ -931,7 +986,14 @@ export function formatCompactReport({
   if (parsed.finalText) {
     lines.push("");
     lines.push("### Worker Summary");
-    lines.push(truncateText(parsed.finalText, maxOutputChars));
+    lines.push(truncateText(parsed.finalText, maxOutputChars, { reportId }));
+  }
+  if (Array.isArray(hotspots) && hotspots.length > 0) {
+    const spotSection = formatSpotCheckSection(hotspots);
+    if (spotSection) {
+      lines.push("");
+      lines.push(spotSection);
+    }
   }
   if (!ok && execResult.stderr.trim() && parsed.errors.length === 0) {
     lines.push("");
@@ -968,6 +1030,28 @@ export function formatCompactReport({
   }
 
   return { isError: !ok, text: lines.join("\n") };
+}
+
+function formatSpotCheckSection(hotspots = [], maxChars = 700) {
+  const list = Array.isArray(hotspots) ? hotspots.filter(Boolean).slice(0, 5) : [];
+  if (list.length === 0) return "";
+  const header = "### Recommended Strong-Model Spot-Check";
+  const note =
+    "Worker output is NOT verified for completeness; orchestrator should read these files (delegate_diff for changed ones) before accepting.";
+  const lines = [header, note];
+  let length = header.length + 1 + note.length;
+  for (const h of list) {
+    const cats = Array.isArray(h.categories) ? h.categories.join(", ") : String(h.categories || "");
+    let item = `- ${h.file} - ${cats}`;
+    if (length + 1 + item.length > maxChars && lines.length > 2) break;
+    if (length + 1 + item.length > maxChars) {
+      const room = Math.max(0, maxChars - length - 1);
+      item = item.slice(0, room);
+    }
+    lines.push(item);
+    length += 1 + item.length;
+  }
+  return lines.join("\n");
 }
 
 async function executeSingleAttempt(
@@ -1045,7 +1129,7 @@ async function executeSingleAttempt(
     let execResult = await spawnCapture(binPath, buildRunArgs(effectiveRunOpts), {
       cwd,
       env: spawnEnv,
-      timeoutMs: Math.max(10, Number(timeoutSec) || 300) * 1000,
+      timeoutMs: Math.max(10, Number(timeoutSec) || 150) * 1000,
       onStdoutLine: handleLine,
     });
 
@@ -1063,7 +1147,7 @@ async function executeSingleAttempt(
         {
           cwd,
           env: spawnEnv,
-          timeoutMs: Math.max(10, Number(timeoutSec) || 300) * 1000,
+          timeoutMs: Math.max(10, Number(timeoutSec) || 150) * 1000,
           onStdoutLine: handleLine,
         }
       );
@@ -1080,6 +1164,245 @@ async function executeSingleAttempt(
       }
     }
   }
+}
+
+function shortModelName(model) {
+  const raw = String(model || "unknown").trim();
+  const slash = raw.lastIndexOf("/");
+  const base = slash >= 0 ? raw.slice(slash + 1) : raw;
+  return base || "unknown";
+}
+
+function extractSection(text, header) {
+  const src = String(text || "");
+  const start = src.indexOf(header);
+  if (start === -1) return null;
+  const rest = src.slice(start);
+  const next = rest.indexOf("\n###", header.length);
+  return (next === -1 ? rest : rest.slice(0, next)).trim() || null;
+}
+
+// Picks the most informative line from a failed run report (error/stderr/exit status)
+// instead of the generic "## AI-Delegator Result (ATTENTION)" header.
+export function extractFailureReason(text) {
+  const lines = String(text || "")
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const pick =
+    lines.find((l) => /\b(ALL_MODELS_EXHAUSTED|PRIVACY_NO_ELIGIBLE_MODELS|TIMED OUT|rate.?limit|429)\b/i.test(l)) ||
+    lines.find((l) => /(error|EPERM|EACCES|denied|failed)/i.test(l) && !/^#/.test(l)) ||
+    lines.find((l) => /exit=\d+/.test(l)) ||
+    lines[0] ||
+    "run failed";
+  return pick.replace(/^#+\s*/, "").replace(/^-\s*/, "").slice(0, 200);
+}
+
+async function runCrossCheckTask({
+  options = {},
+  requestedModels = 2,
+  candidates = [],
+  cooling = [],
+  pool = [],
+  checklistCategories = [],
+  statePath,
+}) {
+  const planned = [];
+  const seenPlanned = new Set();
+  for (const c of candidates) {
+    if (typeof c !== "string" || !c.trim() || seenPlanned.has(c)) continue;
+    seenPlanned.add(c);
+    planned.push(c);
+  }
+  if (planned.length === 0) {
+    return {
+      isError: true,
+      text: [
+        `## AI-Delegator Cross-Check (NO_MODELS)`,
+        `Cross-check needs distinct eligible worker models, but none were available (requested ${requestedModels}).`,
+        cooling.length > 0
+          ? `Cooling models: ${cooling.map((c) => `${c.model} (${formatDurationShort(c.remainingMs)} left)`).join(", ")}`
+          : "Configure at least 2 models via AI_DELEGATOR_FALLBACK_MODELS or .ai-delegator.json.",
+      ].join("\n"),
+    };
+  }
+
+  const runs = [];
+  const failures = [];
+  const usedModels = new Set();
+  const maxAttempts = Math.max(requestedModels, planned.length);
+  let idx = 0;
+  let attempts = 0;
+  while (runs.length < requestedModels && attempts < maxAttempts && idx < planned.length) {
+    attempts += 1;
+    const candidate = planned[idx];
+    idx += 1;
+    if (usedModels.has(candidate)) continue;
+    const res = await runDelegatedTask({
+      ...options,
+      crossCheck: 1,
+      readOnly: true,
+      checklist: checklistCategories,
+      model: candidate,
+      sessionId: undefined,
+      fork: false,
+      allowFallback: options.allowFallback ?? true,
+      excludeModels: Array.from(usedModels),
+    });
+    const actualModel = res?.model || candidate;
+    usedModels.add(actualModel);
+    if (res && res.reportId && !res.isError) {
+      runs.push({
+        model: actualModel,
+        text: res.workerSummary || "",
+        tokens: res.workerTokens || null,
+        cost: Number(res.workerCost || 0),
+        reportId: res.reportId,
+        coverage: (String(res.text || "").match(/- \*\*coverage:\*\* (.+)/) || [])[1] || null,
+        gaps: String(res.text || "")
+          .split(/\r?\n/)
+          .filter((l) => /^- COVERAGE GAP:/.test(l.trim()))
+          .map((l) => l.trim().replace(/^- /, "")),
+        spotCheck: extractSection(res.text, "### Recommended Strong-Model Spot-Check"),
+      });
+    } else {
+      failures.push({ model: actualModel, reason: extractFailureReason(res?.text) });
+    }
+  }
+
+  if (runs.length === 0) {
+    const failureLines = failures.map((f) => `- \`${f.model}\`: ${f.reason}`);
+    const coolingLines = cooling.map(
+      (c) => `- \`${c.model}\`: cooling (${formatDurationShort(c.remainingMs)} left)`
+    );
+    return {
+      isError: true,
+      text: [
+        `## AI-Delegator Cross-Check (FAILED)`,
+        `0 of ${requestedModels} requested models completed successfully.`,
+        ...(failureLines.length > 0 ? ["", "### Attempts", ...failureLines] : []),
+        ...(coolingLines.length > 0 ? ["", "### Cooling Models", ...coolingLines] : []),
+      ].join("\n"),
+    };
+  }
+
+  const merged = mergeFindings(runs.map((r) => ({ model: r.model, text: r.text })));
+  const N = runs.length;
+  const agreed = merged.filter((e) => e.support >= 2);
+  const uniqueEntries = merged.filter((e) => e.support < 2);
+  const uniqueByModel = new Map();
+  for (const e of uniqueEntries) {
+    const m = e.models[0] || "unknown";
+    uniqueByModel.set(m, (uniqueByModel.get(m) || 0) + 1);
+  }
+  const uniqueCountsStr =
+    uniqueByModel.size > 0
+      ? Array.from(uniqueByModel.entries())
+          .map(([m, count]) => `${shortModelName(m)}: ${count}`)
+          .join(", ")
+      : "none";
+
+  const sumTokens = { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 };
+  let sumCost = 0;
+  for (const r of runs) {
+    const t = r.tokens || {};
+    sumTokens.input += Number(t.input || 0);
+    sumTokens.output += Number(t.output || 0);
+    sumTokens.reasoning += Number(t.reasoning || 0);
+    sumTokens.cacheRead += Number(t.cacheRead || 0);
+    sumTokens.cacheWrite += Number(t.cacheWrite || 0);
+    sumCost += Number(r.cost || 0);
+  }
+  const tokenLine = `in=${sumTokens.input}, out=${sumTokens.output}${
+    sumTokens.cacheRead > 0 ? `, cache_read=${sumTokens.cacheRead}` : ""
+  }${sumCost > 0 ? `, cost=$${sumCost.toFixed(4)}` : ""}`;
+
+  const findingLines = [];
+  for (const e of agreed) {
+    findingLines.push(`- [${e.support}/${N}] ${e.line}`);
+  }
+  for (const e of uniqueEntries) {
+    findingLines.push(`- [only ${shortModelName(e.models[0])}] (needs review) ${e.line}`);
+  }
+  const findingsBody = findingLines.join("\n") || "(no numbered/bulleted findings extracted)";
+
+  const modelsStr = runs.map((r) => `\`${r.model}\``).join(", ");
+  const coverageLines = runs
+    .filter((r) => r.coverage || r.gaps.length > 0)
+    .map(
+      (r) =>
+        `- \`${shortModelName(r.model)}\`: ${r.coverage || "n/a"}${r.gaps.length > 0 ? ` | ${r.gaps.join("; ")}` : ""}`
+    );
+  const coverageSection =
+    coverageLines.length > 0 ? ["", "### Coverage per model", ...coverageLines] : [];
+  const spotCheckSection = runs.find((r) => r.spotCheck)?.spotCheck;
+  const spotCheckLines = spotCheckSection ? ["", spotCheckSection] : [];
+  const runReportsStr = runs.map((r) => `\`${r.model}\`=\`${r.reportId}\``).join(", ");
+  const noteParts = [];
+  if (N < requestedModels) {
+    noteParts.push(`only ${N} of ${requestedModels} requested models succeeded`);
+  }
+  if (failures.length > 0) {
+    noteParts.push(
+      `failed/unavailable: ${failures.map((f) => `${shortModelName(f.model)} (${f.reason})`).join("; ")}`
+    );
+  }
+  if (planned.length < requestedModels) {
+    noteParts.push(`only ${planned.length} distinct eligible model(s) available after privacy/cooldown filters`);
+  }
+  const noteLine = noteParts.length > 0 ? noteParts.join("; ") : null;
+
+  const mergedReportId = makeReportId(null);
+  const fullLines = [
+    `## AI-Delegator Cross-Check Report (${N} models)`,
+    `- **report_id:** \`${mergedReportId}\``,
+    `- **requested_models:** ${requestedModels}`,
+    `- **completed_models:** ${N}`,
+    `- **models:** ${modelsStr}`,
+    `- **run_reports:** ${runReportsStr}`,
+    `- **worker_tokens:** ${tokenLine}`,
+    ...(noteLine ? [`- **note:** ${noteLine}`] : []),
+    "",
+    `### Cross-Check (${N} models)`,
+    `- **agreed (>=2 models):** ${agreed.length}`,
+    `- **unique per model:** ${uniqueCountsStr}`,
+    ...findingLines.map((l) => l),
+    ...coverageSection,
+    ...spotCheckLines,
+  ];
+  const fullReport = fullLines.join("\n");
+  try {
+    saveReport(mergedReportId, fullReport, { statePath });
+  } catch {
+    // never fail cross-check on report persistence
+  }
+
+  const maxChars = Number(options.maxOutputChars) || 4000;
+  const visibleFindings = truncateText(findingsBody, maxChars, { reportId: mergedReportId });
+  const outLines = [
+    `## AI-Delegator Cross-Check (${N} models)`,
+    `- **report_id:** \`${mergedReportId}\` (full merged report via \`delegate_report\`)`,
+    `- **models:** ${modelsStr}`,
+    `- **run_reports:** ${runReportsStr}`,
+    `- **worker_tokens:** ${tokenLine}`,
+    ...(noteLine ? [`- **note:** ${noteLine}`] : []),
+    "",
+    `### Cross-Check (${N} models)`,
+    `- **agreed (>=2 models):** ${agreed.length}`,
+    `- **unique per model:** ${uniqueCountsStr}`,
+    visibleFindings,
+    ...coverageSection,
+    ...spotCheckLines,
+  ];
+  return {
+    isError: false,
+    text: outLines.join("\n"),
+    reportId: mergedReportId,
+    workerTokens: sumTokens,
+    workerCost: sumCost,
+    workerSummary: fullReport,
+    runs: runs.map((r) => ({ model: r.model, reportId: r.reportId })),
+  };
 }
 
 export async function runDelegatedTask(options) {
@@ -1103,7 +1426,7 @@ export async function runDelegatedTask(options) {
       process.env.OPENCODE_STANDALONE === "true",
     includeDiff = "stat",
     maxOutputChars = 4000,
-    timeoutSec = 300,
+    timeoutSec = 150,
     allowFallback = true,
     maxRotations = Number(
       process.env.AI_DELEGATOR_MAX_ROTATIONS || process.env.OPENCODE_MAX_ROTATIONS
@@ -1120,6 +1443,9 @@ export async function runDelegatedTask(options) {
     snapshotsPath = getSnapshotsPath(),
     locksDir = null,
     discoveredFreeModels: injectedFreeModels,
+    checklist = false,
+    crossCheck = 1,
+    excludeModels = [],
   } = options;
 
   if (backend !== "opencode") {
@@ -1128,6 +1454,21 @@ export async function runDelegatedTask(options) {
       text: `Unsupported backend "${backend}". Currently supported: "opencode".`,
     };
   }
+
+  const crossCheckRaw = crossCheck === undefined || crossCheck === null ? 1 : Number(crossCheck);
+  if (!Number.isInteger(crossCheckRaw) || crossCheckRaw < 1 || crossCheckRaw > 3) {
+    return {
+      isError: true,
+      text: `Invalid cross_check: expected an integer 1-3 (1 = off), got ${JSON.stringify(crossCheck)}.`,
+    };
+  }
+  if (crossCheckRaw > 1 && !readOnly) {
+    return {
+      isError: true,
+      text: `cross_check > 1 requires read_only=true (got cross_check=${crossCheckRaw}, read_only=false). Cross-check runs the same audit on multiple distinct models and must not modify files.`,
+    };
+  }
+  const normalizedChecklist = normalizeChecklist(checklist);
 
   if (!message || typeof message !== "string" || !message.trim()) {
     return { isError: true, text: "Task/message must be a non-empty string." };
@@ -1261,7 +1602,15 @@ export async function runDelegatedTask(options) {
     allowFallback,
   });
 
-  const pool = filterModelsByPrivacy(rawPool, privacyProfile);
+  let pool = filterModelsByPrivacy(rawPool, privacyProfile);
+  const excludeSet = new Set(
+    (Array.isArray(excludeModels) ? excludeModels : [])
+      .map((m) => String(m || "").trim())
+      .filter(Boolean)
+  );
+  if (excludeSet.size > 0) {
+    pool = pool.filter((m) => !excludeSet.has(m));
+  }
 
   if (privacyProfile !== "free" && pool.length === 0) {
     return {
@@ -1325,6 +1674,21 @@ export async function runDelegatedTask(options) {
       };
     }
 
+    if (crossCheckRaw > 1) {
+      return await runCrossCheckTask({
+        options,
+        requestedModels: crossCheckRaw,
+        candidates,
+        cooling,
+        pool,
+        privacyProfile,
+        checklistCategories: normalizedChecklist.enabled
+          ? normalizedChecklist.categories
+          : [...DEFAULT_CHECKLIST_CATEGORIES],
+        statePath,
+      });
+    }
+
     // Even if git_gate === "direct", still capture a lightweight pre-run check when read_only or allowed_paths is active!
     const needsPostCheck = readOnly || effectiveAllowedPaths.length > 0;
     const preGate =
@@ -1357,6 +1721,10 @@ export async function runDelegatedTask(options) {
       guardLines.push(
         "[GIT GATEWAY: Do not run git push, git reset --hard, or git commit unless explicitly requested.]"
       );
+    }
+    if (normalizedChecklist.enabled) {
+      guardLines.push("");
+      guardLines.push(buildChecklistPrompt(normalizedChecklist.categories));
     }
     const effectiveMessage =
       guardLines.length > 0 ? `${guardLines.join("\n")}\n${message}` : message;
@@ -1547,7 +1915,73 @@ export async function runDelegatedTask(options) {
       triggerBackgroundUpdateRefresh({ privacyProfile });
     }
 
-    return formatCompactReport({
+    // A) FULL REPORT PERSISTENCE (always on, untruncated worker summary)
+    const reportId = makeReportId(finalAttempt.parsed.sessionId);
+    try {
+      saveReport(reportId, finalAttempt.parsed.finalText ?? "", { statePath });
+    } catch {
+      // Persistence must never break delegation; report still surfaces report_id.
+    }
+
+    // B) STRONG-MODEL SPOT-CHECK HINTS (always on)
+    let hotspots = [];
+    try {
+      const hotspotFiles = readOnly
+        ? listSourceFiles(inspectCwd, { cap: 2000 })
+        : gateEval?.delta?.allChanged || [];
+      if (hotspotFiles.length > 0) {
+        hotspots = detectReviewHotspots(inspectCwd, hotspotFiles);
+      }
+    } catch {
+      hotspots = [];
+    }
+
+    // C) CHECKLIST + COVERAGE (opt-in)
+    let coverageLine = null;
+    const coverageAlerts = [];
+    if (normalizedChecklist.enabled) {
+      try {
+        const scopeFiles = listSourceFiles(inspectCwd, {
+          cap: 300,
+          allowedPaths: effectiveAllowedPaths,
+        });
+        const coverage = parseCoverageBlock(finalAttempt.parsed.finalText || "");
+        const readFilesFromEvents = Array.isArray(finalAttempt.parsed.readFiles)
+          ? finalAttempt.parsed.readFiles
+          : [];
+        const gaps = computeCoverageGaps({
+          coverage,
+          scopeFiles,
+          categories: normalizedChecklist.categories,
+          readFiles: readFilesFromEvents,
+          cwd: inspectCwd,
+        });
+        coverageLine = `files ${gaps.filesReadCount}/${gaps.scopeCount}, categories ${gaps.reportedCategories}/${gaps.totalCategories}`;
+        if (gaps.missingBlock) {
+          coverageAlerts.push("COVERAGE GAP: worker returned no COVERAGE block");
+        } else {
+          if (gaps.missingCategories.length > 0) {
+            coverageAlerts.push(
+              `COVERAGE GAP: categories not reported: ${gaps.missingCategories.join(", ")}`
+            );
+          }
+          if (gaps.filesNotRead.length > 0) {
+            const shown = gaps.filesNotRead.slice(0, 10);
+            const more =
+              gaps.filesNotRead.length > shown.length
+                ? ` (+${gaps.filesNotRead.length - shown.length} more)`
+                : "";
+            coverageAlerts.push(
+              `COVERAGE GAP: ${gaps.filesNotRead.length} files not read: ${shown.join(", ")}${more}`
+            );
+          }
+        }
+      } catch {
+        coverageLine = null;
+      }
+    }
+
+    const formatted = formatCompactReport({
       parsed: finalAttempt.parsed,
       execResult: finalAttempt.execResult,
       model: finalModel,
@@ -1563,7 +1997,19 @@ export async function runDelegatedTask(options) {
       privacyProfile,
       securityNotices,
       updateNoticeLine,
+      reportId,
+      hotspots,
+      coverageLine,
+      extraAlerts: coverageAlerts,
     });
+    return {
+      ...formatted,
+      reportId,
+      model: finalModel,
+      workerTokens: finalAttempt.parsed.tokens || null,
+      workerCost: finalAttempt.parsed.totalCost || 0,
+      workerSummary: finalAttempt.parsed.finalText || "",
+    };
   } finally {
     releaseLock();
   }
@@ -1619,11 +2065,12 @@ export async function getDelegatorStatus({
   const resolved = resolveOpenCodeBinary();
   const privacyProfile = resolvePrivacyProfile();
   const lines = [
-    `## AI-Delegator Status (v2.5 — Hardened Gateway + Blob Snapshots + Update Check)`,
+    `## AI-Delegator Status (v2.6 — Anti-Miss Review)`,
     `- **platform:** ${process.platform} (${process.arch}) | **node:** ${process.version}`,
     `- **backend:** \`opencode\` | **binary:** ${resolved.path ? `\`${resolved.path}\` (${resolved.source})` : `NOT FOUND (${resolved.error})`}`,
     `- **privacy_profile:** \`${privacyProfile}\` | **rotation_strategy:** \`${getRotationStrategy()}\``,
     `- **rotation_state_file:** \`${statePath}\``,
+    `- **reports_dir:** \`${path.join(path.dirname(statePath), "reports")}\``,
     `- **git_snapshots_file:** \`${getSnapshotsPath()}\``,
   ];
 
