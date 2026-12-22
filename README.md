@@ -2,6 +2,11 @@
   <img width="640" height="640" alt="photo_2026-12-10_13-41-33" src="https://github.com/user-attachments/assets/f34d615a-f335-48f4-91c1-42fca5b362ab" />
 </p>
 
+<p align="center">
+  <a href="https://t.me/NETCORPS">My Telegram Channel: @NeT CORP</a>
+</p>
+
+
 <img width="1200" height="820" alt="image" src="https://github.com/user-attachments/assets/e97581e5-4c83-4e64-b76e-63580a0b030a" />
 
 # AI-Delegator v2.6 (Anti-Miss Review) — Hardened Gateway + Blob Snapshots + Auto-Update Check
