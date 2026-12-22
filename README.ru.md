@@ -1,4 +1,7 @@
 # AI-Delegator v2.5 (Hardened Gateway + Blob Snapshots + Проверка обновлений)
+<img width="1202" height="812" alt="image" src="https://github.com/user-attachments/assets/ab7f5696-9b70-43eb-8950-4d275d224231" />
+
+
 
 🇷🇺 **Русский** | 🇬🇧 **[English](README.md)**
 
