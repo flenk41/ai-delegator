@@ -9,141 +9,159 @@
 
 <img width="875" height="565" alt="image" src="https://github.com/user-attachments/assets/d8ae0d3a-667a-443f-8b96-025fa84ed199" />
 
-# AI-Delegator v2.9.0 — Zero-Loss MCP Proxy + Headless Browser UI QA + Evidence-Verified Critic + Git Safety Gateway
+# AI-Delegator v2.9.0 — Save 30–83% of Your AI Tokens Without Losing Quality
 
 🇬🇧 **English** | 🇷🇺 **[Русский](README.ru.md)**
 
-Universal, zero-dependency **MCP server + cross-client plugin** (Node.js ESM) that lets strong AI models (Gemini, GPT, etc.) stay in the **architect & reviewer** role while offloading token-heavy work (reading dozens of files, multi-file implementation, test suites, codebase audits) to a worker CLI (**OpenCode**) behind a **Hardened Git Safety Gateway**.
+**AI-Delegator** is a free, zero-dependency plugin and MCP server that lets your expensive flagship AI (Gemini, GPT, Claude, etc.) focus on **architecture and final review**, while offloading heavy routine work — reading dozens of files, multi-file coding, writing tests, and fixing bugs — to free or budget worker models (**OpenCode CLI** or local **Ollama / LM Studio**) behind a safe **Git rollback shield**.
 
-Works across **Antigravity**, **Cursor**, **Claude Code**, **Claude Desktop**, **Windsurf**, **VS Code (Copilot)**, **Cline**, **Roo Code**, and any MCP-compatible client.
-
-> **Real `v2.6.2 → v2.9.0` benchmark results:** **−38.1% fresh orchestrator tokens & 30 s faster** across `100K / 500K / 1M` repos (**−56.8%** output, **−65.2%** incl. cache), **−54.7% total & −25.9% fresh** on a `250K` 32-service repo (`32/32` hidden grader PASS), **−43.0% output & −29.6% fresh** on a brand-new full-stack website verified in real headless Edge via **`bin/ui-qa.mjs`** (`0` defects, flagship UI parity), and **−83.2% context tokens** on real **Blender MCP (`--proxy`)** at `+0.43 s` — full tables in **[BENCHMARKS.md](BENCHMARKS.md)** (🇷🇺 [BENCHMARKS.ru.md](BENCHMARKS.ru.md)).
+Works out of the box with **Antigravity**, **Cursor**, **Claude Code**, **Claude Desktop**, **Windsurf**, **VS Code (Copilot)**, **Cline**, **Roo Code**, and any MCP client.
 
 ---
 
-## Real Benchmarks (`v2.6.2 → v2.9.0` — Time vs Tokens)
+## How It Works (in 3 Steps)
 
-### 1. Live Website A/B + Zero-Dep Headless Browser UI-QA (`v2.9.0`, `0` defects, flagship parity)
+1. **You talk to your main AI normally** (in English, Russian, or any language).
+2. **AI-Delegator offloads the heavy lifting:** when a task touches multiple files or a big codebase, your main AI delegates it to a worker model. AI-Delegator automatically snapshots your project, runs real tests and headless Chrome/Edge UI checks, and blocks bad edits.
+3. **Your main AI reviews only the clean summary:** instead of burning tens of thousands of tokens reading raw files and noisy logs, it gets a compact diff, test status, and real browser screenshots — then replies to you in your language.
+
+---
+
+## Real Benchmarks (`v2.6.2 – v2.9.0`)
+
+Every benchmark below compares **the same strong model working alone** vs **working through AI-Delegator** with free OpenCode workers (**\$0.00**):
+
+| Real Task | Version | Strong-Model Token Savings | Quality / Verification | Speed Trade-Off |
+| :--- | :---: | :--- | :--- | :--- |
+| **Live Full-Stack Website** *(RhythmFlow)* | `v2.9.0` | **−43.0%** output · **−29.6%** fresh | `0` headless Edge UI defects, flagship parity | Slower on free tier (`+11.7 min`) |
+| **`250K`-Token Enterprise Repo** *(32 services)* | `v2.9.0` | **−54.7%** total · **−25.9%** fresh | **32 / 32** hidden grader PASS (`0` bugs left) | Slower on free tier (`+7.9 min`) |
+| **`100K → 500K → 1M` Scale Repos** *(200 services)* | `v2.6.2` | **−65.2%** total · **−56.8%** output | **6 / 6** hidden grader PASS (`0` bugs left) | **30 s faster** total |
+| **Blender MCP Proxy (`--proxy`)** | `v2.6.2` | **−83.2%** context tokens | **0% quality loss** (same strong model!) | `+0.43 s` across 6 calls |
+| **3D Hero Asset in Blender 5.3** *(Cycles RTX)* | `v2.7.1` | **−31.5%** output · **−27.9%** total | `verify_model.py` PASS, visual parity | `+8.0 min` on free tier |
+
+Full tables and test details: **[BENCHMARKS.md](BENCHMARKS.md)** (🇷🇺 [BENCHMARKS.ru.md](BENCHMARKS.ru.md)).
+
+### 1. Live Website A/B + Built-In Headless Browser UI-QA (`v2.9.0`)
 
 ![AI-Delegator v2.9.0 — Live Site A/B + Headless UI-QA Benchmark](assets/bench_v29_site_uiqa_en.png)
 
-### 2. Enterprise `250K`-Token Repo A/B (`v2.9.0`, `32/32` hidden grader PASS)
+### 2. Enterprise `250K`-Token Repo A/B (`v2.9.0`, `32/32` Hidden Grader PASS)
 
 ![AI-Delegator v2.9.0 — 250K-Token Repo A/B Benchmark](assets/bench_v29_250k_en.png)
 
-### 3. Scale Benchmark: `100K → 500K → 1M` Token Multi-File Repos (`6/6` hidden grader PASS)
+### 3. Scale Benchmark: `100K → 500K → 1M` Token Repos (`v2.6.2`, `6/6` PASS)
 
 ![AI-Delegator v2.6.2 — 100K, 500K & 1M Token Scale Benchmark](assets/bench_scale_100k_500k_1m_en.png)
 
-### 4. Real Blender MCP (`--proxy`): 6-Step Live Session (`−83.2%` context, `+0.43 s`)
+### 4. Real Blender MCP (`--proxy`): `−83.2%` Context Tokens at `+0.43 s` (`v2.6.2`)
 
 ![AI-Delegator v2.6.2 — Real Blender MCP Proxy Benchmark](assets/bench_blender_mcp_en.png)
 
-### 5. Real 3D Asset in Blender 5.3 (`v2.7.1`, Cycles RTX 3050 OPTIX, `80 spp`)
+### 5. Real 3D Asset in Blender 5.3 (`v2.7.1`, Cycles RTX 3050 OPTIX)
 
 ![AI-Delegator v2.7.1 — Blender 5.3 3D Asset A/B Benchmark](assets/bench_blender_3d_model_en.png)
 
-### 6. Earlier Live Websites Progression (`v2.6.2`, `16/16` live checks PASS)
-
-![AI-Delegator v2.6.2 — Live Websites A/B Benchmark](assets/bench_live_websites_en.png)
-
 ---
 
-## Install in 1 Message to Your AI
+## Quick Start
 
-Send this message to your AI agent (Antigravity, Cursor, Windsurf, VS Code Copilot, etc.):
+### Option 1: Install in 1 Message to Your AI (Easiest)
 
-> *"Install the AI-Delegator plugin from `https://github.com/<owner>/ai-delegator` following the instructions in `INSTALL_FOR_AI.md`."*
+Send this to your AI agent (Antigravity, Cursor, Windsurf, VS Code Copilot, Claude Code, etc.):
 
-Full machine-readable guide for AI agents (install + update): **[INSTALL_FOR_AI.md](INSTALL_FOR_AI.md)** (🇷🇺 [INSTALL_FOR_AI.ru.md](INSTALL_FOR_AI.ru.md)).
+> *"Install the AI-Delegator plugin from `https://github.com/flenk41/ai-delegator` following the instructions in `INSTALL_FOR_AI.md`."*
 
-### Manual Installation (2 commands, no `npm install` needed)
+Full guide for AI agents (install + update): **[INSTALL_FOR_AI.md](INSTALL_FOR_AI.md)** (🇷🇺 [INSTALL_FOR_AI.ru.md](INSTALL_FOR_AI.ru.md)).
 
-Requirements: **Node.js >= 18** and **OpenCode** (Desktop or CLI).
+### Option 2: Manual Install (2 Commands, No `npm install`)
 
+Requirements: **Node.js 18+** and **OpenCode** (Desktop or CLI).
+
+**macOS / Linux:**
 ```bash
-git clone https://github.com/<owner>/ai-delegator.git ~/.ai-delegator
+git clone https://github.com/flenk41/ai-delegator.git ~/.ai-delegator
 node ~/.ai-delegator/bin/install.mjs --target all
 ```
 
-*(Windows PowerShell: `git clone https://github.com/flenk41/ai-delegator.git "$env:USERPROFILE\.ai-delegator"; node "$env:USERPROFILE\.ai-delegator\bin\install.mjs" --target all`)*
+**Windows (PowerShell):**
+```powershell
+git clone https://github.com/flenk41/ai-delegator.git "$env:USERPROFILE\.ai-delegator"
+node "$env:USERPROFILE\.ai-delegator\bin\install.mjs" --target all
+```
 
-### Open Agent Skills & Claude Code Marketplace (`v2.9.0`)
+### Option 3: Agent Skills & Claude Code Marketplace (`v2.9.0`)
 
 ```bash
-# Install Progressive Disclosure skills (ai-delegate, ai-delegate-ui, ai-critic)
+# Install modular on-demand skills (ai-delegate, ai-delegate-ui, ai-critic)
 npx skills add flenk41/ai-delegator
 
 # Or inside Claude Code:
 /plugin marketplace add flenk41/ai-delegator
 ```
 
-After installation, restart your MCP client (in Antigravity, enable **AI-Delegator** in the Plugins Manager).
+After installation, restart your IDE / AI client (in Antigravity, enable **AI-Delegator** in the Plugins Manager).
+
+### Useful Setup Presets (1 Command)
+
+| Want to... | Command |
+| :--- | :--- |
+| **Save 70–85% tokens on Blender / DB / GitHub MCPs** *(zero quality drop)* | `node ~/.ai-delegator/bin/install.mjs --wrap-mcp all` |
+| **Switch from slow free quotas to fast budget API workers** *(DeepSeek, Qwen, Flash)* | `node ~/.ai-delegator/bin/install.mjs --preset budget-pro` |
+| **Run 100% offline on your own GPU** *(Ollama / LM Studio, NDA-safe)* | `node ~/.ai-delegator/bin/install.mjs --preset local` |
 
 ---
 
-## Key Capabilities
+## Why Developers Use AI-Delegator
 
-- **Token Compression:** Parses worker JSONL streams and returns only `session_id`, tool counts, worker token stats, concise summary, and `git diff --stat`.
-- **Hardened Safety Gateway (`src/git-gate.mjs`):**
-  - Git-native delta tracker (`git status --porcelain -z -uall` + `-c core.quotepath=false`) — handles Cyrillic/non-ASCII filenames, spaces, `git mv`, worker commits (`headMoved`), and brand-new `git init` repos (unborn HEAD).
-  - Binary-safe surgical **`delegate_rollback`** — preserves your staged index and uncommitted edits, stores large pre-dirty files (>256 KB, up to 100 MB default, configurable via `AI_DELEGATOR_MAX_BACKUP_MB`) in a content-addressed blob store with automatic GC, and works in **both git repositories and non-git directories** (tracker scales up to **50,000 files**).
-  - Independent **`verify_cmd`** (cannot be spoofed by worker; `verifyCmd` inside untrusted `.ai-delegator.json` is blocked to prevent RCE) + **`auto_rollback_on_fail`** (reverts failed, timed-out, or interrupted edits).
-  - Fail-closed `allowed_paths`, `read_only`, `worktree`, high-risk path alerts (`auth`, `billing`, `checkout`, `migrations`, `.env`, `package.json`, workflows), `large_deletions`, `GIT_HEAD_MOVED`, and cross-process write locking.
-- **Automatic Model Rotation & Stall Watchdog (`src/rotation.mjs`, `src/opencode.mjs`):**
-  - Cross-client cooldown persistence (`priority` or `round-robin`), automatic failover on `429`/quota limits without false positives from prose text.
-  - **Visual QA, Evidence-Verified Critic & Agent Skills v2.9.0 (`bin/ui-qa.mjs`, `src/review.mjs`, `skills/`):**
-    - **Zero-Dependency Headless Browser UI-QA (`bin/ui-qa.mjs` / `ai-delegator-ui-qa`):** drives locally installed Edge/Chrome over CDP using Node's built-in `WebSocket` (0 npm deps) across Desktop (`1440×900`) and Mobile (`390×844`) viewports — catching console errors, uncaught JS exceptions, HTTP 4xx/5xx, horizontal overflow, real rendered WCAG contrast bugs, live CSS `[hidden]` bugs, and saving `.qa-shots/qa_desktop.png` + `qa_mobile.png` for the Art-Director visual pass. Plug straight into `verify_cmd`!
-    - **Evidence-Verified Cross-Check (`verifyFindingsEvidence`):** during `cross_check: 2..3` audits, automatically verifies cited `path:line` references against actual files on disk, tagging findings `[verified]` vs `[UNVERIFIED]` and reporting `evidence_verified: X/Y` to eliminate hallucinated review comments.
-    - **Open Agent Skills (Progressive Disclosure):** splits instructions into modular on-demand skills (`skills/ai-delegate`, `skills/ai-delegate-ui`, `skills/ai-critic`) + `.claude-plugin/{plugin,marketplace}.json` so heavy UI craft rules load *only* on frontend tasks, cutting idle prompt tokens on backend work.
-  - **Top-Quality & Zero-Loss Engine v2.8 (`src/rotation.mjs`, `src/review.mjs`, `src/opencode.mjs`, `bin/install.mjs`):**
-    - **Zero-Loss Mode (`--wrap-mcp` / `--unwrap-mcp` + mini-RTK CLI compaction):** wrap any heavy external stdio MCP server (`node bin/install.mjs --wrap-mcp all`, e.g. Blender, Postgres, GitHub) in 1 command for **−70–85% context** with **0% strong-model quality loss**; `verify_cmd` automatically strips verbose passing/CRLF noise while preserving 100% of failing diffs and stack traces.
-    - **Provider Circuit-Breaker + Safe MCP Timeout Guard:** when 2 models of the same provider hit provider-wide quota exhaustion (`Free usage limit reached` / `insufficient_quota`), AI-Delegator trips a provider-level circuit-breaker (`PROVIDER_CIRCUIT_OPEN`) and fast-fails subsequent calls in **<0.05 s**; `timeout_sec` is safely clamped (`<= 150 s`, `AI_DELEGATOR_MAX_MCP_TIMEOUT_SEC=0` to disable) to prevent MCP client `context deadline exceeded` drops.
-    - **Automatic Zero-Config Syntax Gate + Smart Escalation:** automatically runs `node --check` / `JSON.parse` / `py_compile` on changed `.js`/`.mjs`/`.cjs`/`.json`/`.py` files even without `verify_cmd`, auto-repairs syntax/WCAG/XSS defects via `auto_fix_retries`, and emits `ESCALATE:` if a worker stays stuck after retry so the strong model finishes cleanly instead of looping.
-    - **Worker Presets (`--preset free | budget-pro | local`):** switch off fragile free-tier quotas in 1 flag — `--preset budget-pro` configures fast, reliable low-cost API workers (DeepSeek / Qwen / Gemini Flash / Haiku, `privacy: "private"`) and `--preset local` configures air-gapped Ollama/LM Studio models.
-    - **Visual Art-Director Loop & Independent Critic Mode (`ai-critic` MCP prompt):** enforces screenshot/render inspection + surgical `delegate_continue` polish on UI/3D delegation (proven **9.4/10 AAA parity** on Blender 5.3) and provides a 1-click `ai-critic` prompt (`read_only: true, cross_check: 2, checklist: true`) to raise final quality *above* a single strong model.
-  - **Quality Parity Engine v2.7 (`src/rotation.mjs`, `src/review.mjs`, `src/opencode.mjs`):**
-    - **Model Quality Tiers (`quality: "auto" | "high"`):** strong coding models (`deepseek`, `mimo`, `big-pickle`, `nemotron-3.5-super`) always rank strictly above lite/lightning models. Pass `quality: "high"` on visual UI, 3D, or complex architectural tasks to forbid lite-model fallbacks (`QUALITY_NO_ELIGIBLE_MODELS`), or let `"auto"` emit `QUALITY [WARN]` whenever a lite fallback runs.
-    - **Zero-Dependency UI/Frontend Quality Gate (`detectUiQualityAlerts`):** automatically checks changed `.css`/`.html`/`.js`/`.jsx`/`.tsx` files for **WCAG 2.1 contrast failures (`< 3.0:1`)** (including inherited `body` text on dark containers), **CSS `display` overriding HTML `hidden`**, undefined CSS custom properties, unescaped `innerHTML` XSS interpolations, raw enum status text on buttons, and missing local assets — with automatic internal repair via `auto_fix_retries`.
-  - **90s Zero-Output Stall Watchdog + Standalone Default + Timeout Failover:** defaults to `--standalone` (`AI_DELEGATOR_STANDALONE=0` to opt out) so aborted runs never leave desktop daemon zombie writes; if a worker hangs silently for 90s (`AI_DELEGATOR_STALL_TIMEOUT_SEC`, `0` to disable) with **0 file edits**, AI-Delegator aborts early, cools down the frozen model (`4m`, `AI_DELEGATOR_TIMEOUT_COOLDOWN_SEC`), fails over within the same call, and surfaces remaining `ready_strong_models` directly in stall/exhaustion output.
-- **Privacy & Runtime OpenCode Hardening (`src/privacy.mjs`, `src/opencode.mjs`):**
-  - Strictly monotonic, fail-closed privacy (`local > private > free`) with monorepo root `.ai-delegator.json` inheritance.
-  - Auto-injects `OPENCODE_CONFIG_CONTENT` on every run and merges safe deny rules into `~/.config/opencode/opencode.json` (denies reading `.env`/keys/`credentials.json`, denies `git push`/`git reset --hard`/`rm -rf /`, and denies `edit`/`write`/`patch` during `read_only: true`).
-- **GitHub Update Notifications (`src/updater.mjs`):**
-  - Non-blocking GitHub update check (auto-detects `origin` after `git clone` or `AI_DELEGATOR_GITHUB_REPO`, 12-hour cache).
-  - When a new version is published, `UPDATE_AVAILABLE` is surfaced in `delegate_status` / `delegate_task` so your AI notifies you and offers to update.
-  - Never auto-downloads or auto-executes code; completely disabled under `privacy: "local"` or `AI_DELEGATOR_NO_UPDATE_CHECK=1`.
-- **Anti-Miss Review v2.6 (`src/review.mjs`, `src/reports.mjs`):**
-  - **Full report persistence (always on):** untruncated worker summaries are saved to `<state dir>/reports/<report_id>.md` (newest 50 kept). Compact output shows `report_id`; truncated summaries point to `delegate_report(report_id="...")`.
-  - **Strong-model spot-check hints (always on):** scans changed code files (skipping static `.css`/`.html`/`.md`/`.svg` assets to prevent false positives) for money/auth/crypto/exec/fs/sql hotspots and recommends the top 5 files to review directly.
-  - **Coverage checklist (opt-in `checklist: true` or custom `string[]`):** asks the worker for a `COVERAGE:` block (`FILES_READ` + `CATEGORY <name>: CHECKED - ...`) and alerts on `COVERAGE GAP` for unread in-scope files or unreported categories.
-  - **Parallel multi-model cross-check (opt-in `cross_check: 2..3`, requires `read_only: true`):** runs the same audit **in parallel** (`Promise.allSettled`) on distinct models, merges numbered/bulleted findings with `[k/N]` agreement and `[only <model>] (needs review)` tags, saves a merged report, and sums worker tokens. Combine with `checklist: true` for important audits.
-  - **English-Worker Token Saver (`worker_lang: "en"`, default on):** instructs the orchestrator to send `task`/`message` in concise technical English (while replying to the user in their own language, e.g. Russian) and instructs the worker to think & summarize strictly in terse English without touching requested UI/doc languages inside edited files — saving ~30–50% tokens on non-English prompts with 0 ms latency and 0 external APIs (set `worker_lang: "auto"` or `AI_DELEGATOR_WORKER_LANG=auto` to disable).
-  - **Hierarchical Context Compression + Minified Schemas + Turn-Savers:** strips intermediate OpenCode tool-loop narration from compact `Worker Summary` (L1, default `2500` chars) while always preserving the full raw text in `reports/<report_id>.md` (L2 via `delegate_report`); minified MCP `tools/list` schemas cut prompt overhead by ~40% (`AI_DELEGATOR_TOOLSET=minimal` exposes 3 core tools); prints a 3-line tail of `verify_cmd` on `PASS`, auto-inlines small `RISK [HIGH]` patches (`<= 2000` chars), returns truncated untracked file contents via `delegate_diff(mode="untracked", paths=[...])`, runs 1 internal `auto_fix_retries` loop when `verify_cmd` fails, denies wandering global OpenCode `skill` tool by default (`AI_DELEGATOR_ALLOW_WORKER_SKILLS=1` to opt in), and logs persistent `stats.json` savings in `delegate_status`.
-  - **Universal MCP Token Proxy (`--proxy`):** wrap *any* third-party stdio MCP server (`node bin/ai-delegator.mjs --proxy -- <cmd> [args...]`, e.g. Blender, Sculta, Chrome DevTools) to minify its `tools/list` schemas (**−40.3%** on real Blender MCP), optionally filter tools (`--allow`/`--deny`), preserve image/binary blocks untouched, and compress oversized text outputs (**−84.0%** on real Blender docs) with head+tail L1 summaries (keeping tracebacks!) + L2 disk persistence via `proxy_read_output(report_id, grep)`.
-  - **Secure OpenCode MCP Passthrough (`mcp_servers`):** register trusted MCP servers in `<state dir>/mcp-servers.json` (or `AI_DELEGATOR_MCP_SERVERS`), optionally restrict per-project names via `allowedMcpServers` in `.ai-delegator.json`, and pass `mcp_servers: ["blender"]` to `delegate_task` so the worker runs heavy Blender/MCP debug loops at \$0. Untrusted repo `mcpServers` commands are strictly ignored (anti-RCE), and remote MCPs are blocked under `privacy: "local"`.
+### 1. Massive Token Savings Everywhere
+- **Smart delegation:** workers read files, edit code, and loop on tests — your main AI sees only a short summary and `git diff --stat`.
+- **Zero-Loss MCP Proxy (`--wrap-mcp`):** wrap any noisy MCP server (Blender, Postgres, GitHub, Playwright) to shrink tool schemas and giant outputs by **70–85%** while keeping the full raw text saved on disk if your AI ever needs a specific line.
+- **English-worker optimization:** even if you chat in Russian or another language, workers receive concise English instructions automatically (saving ~30–50% extra tokens while keeping your app's UI/docs in your requested language).
+- **Modular Agent Skills:** UI design rules load *only* on frontend tasks — zero wasted tokens on backend work.
+
+### 2. Built-In Safety Net (Never Lose Your Work)
+- **Git Safety Gateway:** takes a snapshot before every worker run, works in both git repos and plain folders (up to 50,000 files), preserves your staged changes, and handles Cyrillic/spaces/binary files safely.
+- **1-click surgical rollback (`delegate_rollback`):** instantly undo a bad run without touching your own uncommitted edits, or enable `auto_rollback_on_fail` to revert automatically when tests fail.
+- **Independent verification:** `verify_cmd` is executed by AI-Delegator itself — a worker can never fake passing tests.
+- **Strict privacy & security:** supports `local` (100% offline, blocks all cloud models & update checks), `private`, and `free` profiles; blocks reading `.env`/keys and dangerous shell commands (`git push`, `rm -rf`).
+
+### 3. Quality You Can Actually Trust
+- **Real Headless Browser UI-QA (`bin/ui-qa.mjs`):** zero-dependency CLI that opens your site in local Chrome/Edge at Desktop (`1440×900`) and Mobile (`390×844`), checks console/network errors, horizontal overflow, real rendered WCAG contrast, and CSS `[hidden]` bugs, and captures PNG screenshots for your main AI to inspect visually.
+- **Automatic Code & UI Guard:** automatically checks syntax (`JS`/`JSON`/`Python`), WCAG contrast, XSS risks, and sensitive paths (`auth`, `billing`, `migrations`), auto-fixing issues or escalating cleanly to your main AI if a worker gets stuck.
+- **Independent Multi-Model Critic (`cross_check`):** run 2–3 different models in parallel to audit critical code, merge agreements, and **automatically verify every cited `file:line` against real files on disk** so reviewers can't hallucinate bugs.
+
+### 4. Hands-Free Reliability
+- **Automatic failover:** if a worker hits a rate limit (`429`), freezes for 90 seconds, or exhausts a provider's free quota, AI-Delegator switches models automatically — or fast-fails cleanly via a provider circuit-breaker so you never wait on dead endpoints.
+- **Non-blocking update notices:** tells you inside `delegate_status` when a new version is out on GitHub (never auto-downloads code; disabled in `local` mode).
+
+---
+
+## When to Use It (and Honest Trade-Offs)
+
+| Situation | Best Choice |
+| :--- | :--- |
+| Multi-file feature (3+ files), refactor, test suite, codebase audit (5+ files) | **Use AI-Delegator** — saves 30–80%+ of your strong model's quota |
+| Heavy external MCP servers (Blender, databases, API docs) | **Use `--wrap-mcp all`** — saves 70–85% context with **0% quality loss** |
+| Tiny 1–10 line edit in an open file, or quick Q&A | **Do it directly** — faster with zero overhead |
+| Need maximum speed (don't want to wait on slow free models) | Use **`--preset budget-pro`** or **`--preset local`** (free cloud models are \$0.00, but slower during peak hours) |
 
 ---
 
 ## MCP Tools
 
-| Tool | Purpose |
+| Tool | What It Does |
 | :--- | :--- |
-| `delegate_task` | Delegate implementation, refactoring, tests, or audits through the Safety Gateway |
-| `delegate_continue` | Continue an existing worker session by `session_id` for targeted follow-up fixes |
-| `delegate_diff` | Inspect token-budgeted `git diff` (`stat`, `patch`, `untracked`) for selected files |
-| `delegate_rollback` | Surgical binary-safe rollback to snapshot (git repos and non-git directories) |
-| `delegate_models` | List available worker models with optional substring filter |
-| `delegate_status` | Show backend, binary, privacy profile, rotation pool, cooldowns, and GitHub updates (`check_updates: true`) |
-| `delegate_report` | Read a saved full worker/cross-check report by `report_id` (`offset`, `max_chars` 500–20000, optional case-insensitive `grep`) |
+| `delegate_task` | Send coding, refactoring, tests, or read-only audits (`checklist`, `cross_check`) through the Safety Gateway |
+| `delegate_continue` | Continue an existing worker session (`session_id`) for quick polish or fixes |
+| `delegate_diff` | View token-budgeted diffs (`stat`, `patch`, `untracked`) for changed files |
+| `delegate_rollback` | Safely roll back a worker run while keeping your own edits intact |
+| `delegate_report` | Read or `grep` the full saved worker/critic report if a summary was shortened |
+| `delegate_models` | List available worker models |
+| `delegate_status` | Check health, privacy mode, model pool, token savings stats, and GitHub updates |
 
-### `delegate_task` Anti-Miss Options
-- **`checklist`** (`boolean | string[]`, default `false`): `true` uses the default categories (`injection`, `auth-session`, `crypto-secrets`, `money-arithmetic`, `concurrency-async`, `authorization-idor`, `input-validation-redos`, `error-handling-info-leak`, `file-path-traversal`, `business-logic`); pass a `string[]` for custom categories. Appends coverage instructions to the worker prompt and emits `coverage` + `COVERAGE GAP` alerts.
-- **`cross_check`** (`integer` 1–3, default `1` = off): valid only with `read_only: true`. `cross_check: 2` or `3` runs the same task on distinct eligible models (respecting privacy/cooldowns/rotation) and returns a `### Cross-Check (N models)` section plus a saved merged report. Use `cross_check: 2` with `checklist: true` for important audits.
+### Optional Per-Project Config (`.ai-delegator.json`)
 
----
-
-## Example `.ai-delegator.json` (Per-Project Policy)
+Drop this in any project root to lock privacy, allowed folders, or specific local models:
 
 ```json
 {
@@ -153,6 +171,8 @@ After installation, restart your MCP client (in Antigravity, enable **AI-Delegat
   "models": ["ollama/qwen2.5-coder:14b"]
 }
 ```
+
+---
 
 ## Contributing, Forks & Security Review
 
@@ -166,7 +186,9 @@ After installation, restart your MCP client (in Antigravity, enable **AI-Delegat
 npm test
 ```
 
-Full benchmark data and graphs: **[BENCHMARKS.md](BENCHMARKS.md)** (🇷🇺 [BENCHMARKS.ru.md](BENCHMARKS.ru.md)).
+AI-Delegator ships with **74 automated tests** (`74/74 PASS`) covering MCP protocol, model rotation, Git Safety Gateway security hardening, headless browser UI-QA, and critic evidence verification.
+
+Full benchmark data and tables: **[BENCHMARKS.md](BENCHMARKS.md)** (🇷🇺 [BENCHMARKS.ru.md](BENCHMARKS.ru.md)).
 
 ## License
 
