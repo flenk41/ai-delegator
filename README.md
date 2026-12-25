@@ -1,4 +1,13 @@
-<img width="1200" height="820" alt="image" src="https://github.com/user-attachments/assets/e97581e5-4c83-4e64-b76e-63580a0b030a" />
+<p align="center">
+  <img width="1024" height="1024" alt="752c609d-755d-49ab-a864-2f3a3fe356e9" src="https://github.com/user-attachments/assets/234bab32-a9ea-4e45-ad0b-66ea02f066cd" />
+</p>
+
+<p align="center">
+  <a href="https://t.me/NETCORPS">My Telegram Channel: @NeT CORP</a>
+</p>
+
+
+<img width="875" height="565" alt="image" src="https://github.com/user-attachments/assets/d8ae0d3a-667a-443f-8b96-025fa84ed199" />
 
 # AI-Delegator v2.6.1 — Anti-Miss Review + Token Optimizer + Universal MCP Proxy
 

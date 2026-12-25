@@ -1,6 +1,16 @@
 # AI-Delegator v2.6.1 — Anti-Miss Review + Оптимизатор токенов + Универсальный MCP-прокси
 
-<img width="1202" height="812" alt="image" src="https://github.com/user-attachments/assets/ab7f5696-9b70-43eb-8950-4d275d224231" />
+<p align="center">
+  <img width="1024" height="1024" alt="752c609d-755d-49ab-a864-2f3a3fe356e9" src="https://github.com/user-attachments/assets/88d86679-19c2-4fa5-a32f-724c27ae193d" />
+</p>
+
+<p align="center">
+  <a href="https://t.me/NETCORPS">My Telegram Channel: @NeT CORP</a>
+</p>
+
+<img width="1318" height="874" alt="image" src="https://github.com/user-attachments/assets/467a5314-1a29-4c54-bb1c-22b439e02fe3" />
+
+
 
 🇷🇺 **Русский** | 🇬🇧 **[English](README.md)**
 
