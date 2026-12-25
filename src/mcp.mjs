@@ -11,7 +11,7 @@ import {
 
 const SERVER_INFO = {
   name: "ai-delegator",
-  version: "2.7.1",
+  version: "2.8.0",
 };
 
 const SUPPORTED_PROTOCOLS = new Set([
@@ -182,6 +182,12 @@ export const PROMPTS = [
     description:
       "Orchestrator template for delegating execution-heavy work via AI-Delegator with Git Gateway verification.",
     arguments: [{ name: "goal", description: "Task or feature goal.", required: true }],
+  },
+  {
+    name: "ai-critic",
+    description:
+      "Independent Critic Mode: strong model authors critical code/UI, then AI-Delegator runs read-only multi-model cross_check to catch bugs & edge cases.",
+    arguments: [{ name: "scope", description: "Files or feature to critique.", required: true }],
   },
 ];
 
@@ -377,6 +383,25 @@ export async function handleJsonRpcMessage(msg, { notify = null } = {}) {
 
       case "prompts/get": {
         const promptName = params?.name;
+        if (promptName === "ai-critic") {
+          const scope = params?.arguments?.scope || "<changed files or feature>";
+          return {
+            jsonrpc: "2.0",
+            id,
+            result: {
+              description: "Run independent multi-model cross-check review to beat single-model quality",
+              messages: [
+                {
+                  role: "user",
+                  content: {
+                    type: "text",
+                    text: `Run Independent Critic Mode on ${scope}: call delegate_task(read_only=true, cross_check=2, checklist=true, quality="high") asking two independent worker models to hunt security flaws, race conditions, logic edge cases, and subtle regressions. Inspect agreed findings and Recommended Strong-Model Spot-Check files directly before fixing.`,
+                  },
+                },
+              ],
+            },
+          };
+        }
         if (promptName !== "ai-delegate") {
           return {
             jsonrpc: "2.0",

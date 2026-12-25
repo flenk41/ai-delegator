@@ -38,8 +38,32 @@ export function filterModelsByQuality(pool, quality = "auto") {
 let memoryState = {
   cursor: 0,
   cooldowns: {},
+  providerCooldowns: {},
   stats: {},
 };
+
+export function extractProviderPrefix(modelId) {
+  const s = String(modelId || "").trim().toLowerCase();
+  const slash = s.indexOf("/");
+  if (slash <= 0) return null;
+  return s.slice(0, slash);
+}
+
+export function isProviderWideQuotaError(text) {
+  const s = String(text || "").toLowerCase();
+  if (!s) return false;
+  const patterns = [
+    /free usage (?:limit|exceeded)/,
+    /connect a provider/,
+    /subscribe to/,
+    /insufficient[_\s-]?quota/,
+    /out of credits/,
+    /credit[s]?\s*(?:exhausted|exceeded|insufficient|balance)/,
+    /account[\s_-]?quota/,
+    /billing[\s_-]?(?:limit|quota|hard)/,
+  ];
+  return patterns.some((re) => re.test(s));
+}
 
 export function getRotationStatePath() {
   if (process.env.AI_DELEGATOR_ROTATION_STATE_FILE) {
@@ -78,6 +102,12 @@ export function loadRotationState(statePath = getRotationStatePath()) {
               typeof parsed.cooldowns === "object" &&
               !Array.isArray(parsed.cooldowns)
                 ? parsed.cooldowns
+                : {},
+            providerCooldowns:
+              parsed.providerCooldowns &&
+              typeof parsed.providerCooldowns === "object" &&
+              !Array.isArray(parsed.providerCooldowns)
+                ? parsed.providerCooldowns
                 : {},
             stats:
               parsed.stats &&
@@ -129,6 +159,7 @@ export function saveRotationState(state, statePath = getRotationStatePath()) {
 export function resetRotationCooldowns(statePath = getRotationStatePath()) {
   const state = loadRotationState(statePath);
   state.cooldowns = {};
+  state.providerCooldowns = {};
   state.cursor = 0;
   saveRotationState(state, statePath);
   return state;
@@ -318,12 +349,63 @@ export function markModelCooldown(
   return state.cooldowns[model];
 }
 
+export function markProviderCooldown(
+  provider,
+  errorText,
+  {
+    now = Date.now(),
+    statePath = getRotationStatePath(),
+    defaultCooldownSec,
+  } = {}
+) {
+  const key = String(provider || "").trim().toLowerCase();
+  if (!key) return null;
+  const parsedCooldown = Number(
+    defaultCooldownSec ??
+      (process.env.AI_DELEGATOR_PROVIDER_COOLDOWN_SEC ||
+        process.env.AI_DELEGATOR_COOLDOWN_SEC ||
+        process.env.OPENCODE_COOLDOWN_SEC)
+  );
+  const safeDefaultCooldownSec =
+    Number.isFinite(parsedCooldown) && parsedCooldown > 0
+      ? parsedCooldown
+      : DEFAULT_COOLDOWN_SEC;
+
+  const state = loadRotationState(statePath);
+  if (!state.providerCooldowns || typeof state.providerCooldowns !== "object") {
+    state.providerCooldowns = {};
+  }
+  const prev = state.providerCooldowns[key] || {};
+  const hits = Number(prev.hits || 0) + 1;
+  const hintedMs = parseRetryAfterMs(errorText, now);
+  const backoffSec = Math.min(
+    safeDefaultCooldownSec * Math.pow(2, Math.min(hits - 1, 2)),
+    MAX_COOLDOWN_SEC
+  );
+  const cooldownMs = hintedMs
+    ? Math.max(5000, Math.min(hintedMs, 24 * 3600 * 1000))
+    : backoffSec * 1000;
+
+  state.providerCooldowns[key] = {
+    cooldownUntil: now + cooldownMs,
+    hits,
+    lastError: String(errorText || "").slice(0, 240),
+    updatedAt: now,
+  };
+  saveRotationState(state, statePath);
+  return state.providerCooldowns[key];
+}
+
 export function markModelSuccess(
   model,
   { now = Date.now(), statePath = getRotationStatePath() } = {}
 ) {
   const state = loadRotationState(statePath);
   if (state.cooldowns[model]) delete state.cooldowns[model];
+  const prov = extractProviderPrefix(model);
+  if (prov && state.providerCooldowns?.[prov]) {
+    delete state.providerCooldowns[prov];
+  }
   const prevStats = state.stats[model] || { runs: 0 };
   state.stats[model] = {
     runs: Number(prevStats.runs || 0) + 1,
@@ -343,12 +425,46 @@ export function getCandidateQueue(
   } = {}
 ) {
   const state = loadRotationState(statePath);
+  if (!state.providerCooldowns || typeof state.providerCooldowns !== "object") {
+    state.providerCooldowns = {};
+  }
   let pruned = false;
+
+  const openProviders = [];
+  const openProviderMap = new Map();
+  for (const [prov, pcd] of Object.entries(state.providerCooldowns)) {
+    if (pcd && pcd.cooldownUntil > now) {
+      const entry = {
+        provider: prov,
+        remainingMs: pcd.cooldownUntil - now,
+        hits: pcd.hits || 1,
+        lastError: pcd.lastError || "",
+      };
+      openProviders.push(entry);
+      openProviderMap.set(prov, entry);
+    } else {
+      delete state.providerCooldowns[prov];
+      pruned = true;
+    }
+  }
 
   const healthy = [];
   const cooling = [];
 
   for (const model of pool) {
+    const prov = extractProviderPrefix(model);
+    const pcd = prov ? openProviderMap.get(prov) : null;
+    if (pcd) {
+      cooling.push({
+        model,
+        remainingMs: pcd.remainingMs,
+        hits: pcd.hits,
+        lastError: pcd.lastError,
+        providerCircuitOpen: true,
+        provider: prov,
+      });
+      continue;
+    }
     const cd = state.cooldowns[model];
     if (cd && cd.cooldownUntil > now) {
       cooling.push({
@@ -382,7 +498,7 @@ export function getCandidateQueue(
 
   if (pruned) saveRotationState(state, statePath);
 
-  return { candidates: orderedHealthy, cooling, state };
+  return { candidates: orderedHealthy, cooling, openProviders, state };
 }
 
 export function formatDurationShort(ms) {

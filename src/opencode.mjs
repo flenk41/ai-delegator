@@ -24,15 +24,18 @@ import {
 import {
   buildModelPool,
   classifyModelTier,
+  extractProviderPrefix,
   filterModelsByQuality,
   formatDurationShort,
   getCandidateQueue,
   getRotationStatePath,
   getRotationStrategy,
+  isProviderWideQuotaError,
   isRotatableModelError,
   loadRotationState,
   markModelCooldown,
   markModelSuccess,
+  markProviderCooldown,
   resetRotationCooldowns,
 } from "./rotation.mjs";
 import {
@@ -46,6 +49,7 @@ import { getReport, loadStats, makeReportId, recordStats, saveReport } from "./r
 import {
   buildChecklistPrompt,
   buildEnglishWorkerDirective,
+  compactCliOutput,
   compressWorkerSummary,
   computeCoverageGaps,
   DEFAULT_CHECKLIST_CATEGORIES,
@@ -58,6 +62,7 @@ import {
   normalizeChecklist,
   parseCoverageBlock,
   resolveWorkerLang,
+  runAutoSyntaxCheck,
 } from "./review.mjs";
 
 const ANSI_REGEX =
@@ -208,10 +213,17 @@ function killProcessTree(child) {
         windowsHide: true,
         stdio: "ignore",
       }).unref();
-      return;
     } catch {
       // fall through
     }
+    setTimeout(() => {
+      try {
+        if (child.exitCode === null && !child.killed) child.kill("SIGKILL");
+      } catch {
+        // ignore
+      }
+    }, 300).unref();
+    return;
   }
   try {
     child.kill("SIGTERM");
@@ -412,13 +424,14 @@ export async function runVerifyCommand(verifyCmd, cwd, timeoutSec = 120) {
   const combined = stripAnsi(
     [res.stdout.trim(), res.stderr.trim()].filter(Boolean).join("\n")
   );
+  const passed = res.code === 0 && !res.timedOut;
   return {
     cmd: verifyCmd,
-    passed: res.code === 0 && !res.timedOut,
+    passed,
     code: res.code,
     timedOut: res.timedOut,
     durationMs: res.durationMs,
-    output: truncateText(combined, res.code === 0 ? 500 : 1800),
+    output: compactCliOutput(combined, { passed, maxChars: passed ? 450 : 1800 }),
   };
 }
 
@@ -872,12 +885,33 @@ export function resolveStandaloneDefault(explicit, env = process.env) {
   return true;
 }
 
+export const SAFE_MAX_MCP_TIMEOUT_SEC = 150;
+
+export function resolveSafeTimeoutSec(requestedSec, env = process.env) {
+  const requested = Math.max(10, Number(requestedSec) || SAFE_MAX_MCP_TIMEOUT_SEC);
+  const rawMax = env?.AI_DELEGATOR_MAX_MCP_TIMEOUT_SEC;
+  const maxSec =
+    rawMax !== undefined && String(rawMax).trim() !== ""
+      ? Number(rawMax)
+      : SAFE_MAX_MCP_TIMEOUT_SEC;
+  if (!Number.isFinite(maxSec) || maxSec <= 0) {
+    return { effectiveSec: requested, clamped: false, requestedSec: requested };
+  }
+  if (requested > maxSec) {
+    return { effectiveSec: maxSec, clamped: true, requestedSec: requested };
+  }
+  return { effectiveSec: requested, clamped: false, requestedSec: requested };
+}
+
 function computeReadyStrongModels(pool, statePath) {
   if (!Array.isArray(pool) || pool.length === 0) return [];
   const state = loadRotationState(statePath);
   const now = Date.now();
   return pool.filter((m) => {
     if (classifyModelTier(m) !== "strong") return false;
+    const prov = extractProviderPrefix(m);
+    const pcd = prov ? state.providerCooldowns?.[prov] : null;
+    if (pcd && pcd.cooldownUntil > now) return false;
     const cd = state.cooldowns[m];
     return !(cd && cd.cooldownUntil > now);
   });
@@ -1873,6 +1907,7 @@ export async function runDelegatedTask(options) {
   try {
     let candidates = [];
     let cooling = [];
+    let openProviders = [];
     if (pool.length === 0) {
       candidates = [undefined];
     } else {
@@ -1886,19 +1921,37 @@ export async function runDelegatedTask(options) {
       });
       candidates = q.candidates;
       cooling = q.cooling;
+      openProviders = q.openProviders || [];
     }
 
     if (candidates.length === 0) {
       const coolingLines = cooling.map(
         (c) =>
-          `- \`${c.model}\`: cooldown ${formatDurationShort(c.remainingMs)} remaining (hits=${c.hits})`
+          `- \`${c.model}\`: ${
+            c.providerCircuitOpen
+              ? `provider \`${c.provider}\` circuit open (${formatDurationShort(c.remainingMs)} remaining)`
+              : `cooldown ${formatDurationShort(c.remainingMs)} remaining (hits=${c.hits})`
+          }`
       );
       const readyStrong = computeReadyStrongModels(pool, statePath);
+      const circuitHeader =
+        openProviders.length > 0
+          ? "## AI-Delegator Result (ALL_MODELS_EXHAUSTED — PROVIDER_CIRCUIT_OPEN)"
+          : "## AI-Delegator Result (ALL_MODELS_EXHAUSTED)";
+      const circuitLines =
+        openProviders.length > 0
+          ? [
+              `- **provider_circuit_open:** ${openProviders
+                .map((p) => `\`${p.provider}\` (${formatDurationShort(p.remainingMs)} left)`)
+                .join(", ")}`,
+            ]
+          : [];
       return {
         isError: true,
         text: [
-          "## AI-Delegator Result (ALL_MODELS_EXHAUSTED)",
+          circuitHeader,
           `- **ready_strong_models:** ${formatReadyStrongModels(readyStrong)}`,
+          ...circuitLines,
           "All eligible worker models are currently on rate-limit/quota cooldown.",
           "",
           "### Cooling Models",
@@ -1979,25 +2032,48 @@ export async function runDelegatedTask(options) {
         ? Math.trunc(Number(maxRotations))
         : 6;
     const attemptsLimit = Math.max(1, Math.min(candidates.length, safeMaxRotations));
-    const totalBudgetSec = Math.max(10, Number(timeoutSec) || 150);
+    const timeoutInfo = resolveSafeTimeoutSec(timeoutSec);
+    const totalBudgetSec = timeoutInfo.effectiveSec;
+    if (timeoutInfo.clamped) {
+      securityNotices.push(
+        `TIMEOUT_CLAMPED: requested timeout_sec=${timeoutInfo.requestedSec}s clamped to ${totalBudgetSec}s to stay safely inside MCP client 180s transport deadlines (set AI_DELEGATOR_MAX_MCP_TIMEOUT_SEC=0 to disable).`
+      );
+    }
     const totalStartMs = Date.now();
     let cumulativeAttemptMs = 0;
     const rawTimeoutCooldownSec = process.env.AI_DELEGATOR_TIMEOUT_COOLDOWN_SEC;
     const timeoutCooldownSec =
       rawTimeoutCooldownSec !== undefined ? Number(rawTimeoutCooldownSec) : 240;
+    const rawCircuitThreshold = Number(process.env.AI_DELEGATOR_PROVIDER_CIRCUIT_THRESHOLD);
+    const providerCircuitThreshold =
+      Number.isFinite(rawCircuitThreshold) && rawCircuitThreshold >= 1
+        ? Math.trunc(rawCircuitThreshold)
+        : 2;
+    const providerQuotaModels = new Map();
+    const trippedProviders = new Set();
     let finalAttempt = null;
     let finalModel = candidates[0];
     let allRotatableFailures = pool.length > 0;
+    let attemptsTried = 0;
 
     for (let i = 0; i < attemptsLimit; i += 1) {
       const candidateModel = candidates[i];
+      const candidateProv = candidateModel ? extractProviderPrefix(candidateModel) : null;
+      if (candidateProv && trippedProviders.has(candidateProv)) {
+        rotationHistory.push({
+          model: candidateModel,
+          reason: `skipped — provider \`${candidateProv}\` circuit open`,
+        });
+        continue;
+      }
+      attemptsTried += 1;
       finalModel = candidateModel;
       const elapsedBeforeSec = Math.max(
         (Date.now() - totalStartMs) / 1000,
         cumulativeAttemptMs / 1000
       );
       const attemptTimeoutSec =
-        i === 0 ? totalBudgetSec : Math.max(20, Math.floor(totalBudgetSec - elapsedBeforeSec));
+        attemptsTried === 1 ? totalBudgetSec : Math.max(20, Math.floor(totalBudgetSec - elapsedBeforeSec));
 
       const attempt = await executor(
         resolved.path,
@@ -2055,9 +2131,22 @@ export async function runDelegatedTask(options) {
       ) {
         const cd = markModelCooldown(candidateModel, combinedErr, { statePath });
         const remStr = formatDurationShort(cd.cooldownUntil - Date.now());
+        let reason = `rate-limit/quota, cooldown ${remStr}`;
+        if (candidateProv && isProviderWideQuotaError(combinedErr)) {
+          if (!providerQuotaModels.has(candidateProv)) {
+            providerQuotaModels.set(candidateProv, new Set());
+          }
+          providerQuotaModels.get(candidateProv).add(candidateModel);
+          if (providerQuotaModels.get(candidateProv).size >= providerCircuitThreshold) {
+            const pcd = markProviderCooldown(candidateProv, combinedErr, { statePath });
+            trippedProviders.add(candidateProv);
+            const pRem = pcd ? formatDurationShort(pcd.cooldownUntil - Date.now()) : remStr;
+            reason = `provider-wide quota -> tripped \`${candidateProv}\` circuit (${pRem})`;
+          }
+        }
         rotationHistory.push({
           model: candidateModel,
-          reason: `rate-limit/quota, cooldown ${remStr}`,
+          reason,
         });
         continue;
       }
@@ -2143,12 +2232,24 @@ export async function runDelegatedTask(options) {
           `- \`${c.model}\`: already cooling (${formatDurationShort(c.remainingMs)} left)`
       );
       const readyStrong = computeReadyStrongModels(pool, statePath);
+      const trippedList = Array.from(trippedProviders);
+      const exhaustedHeader =
+        trippedList.length > 0
+          ? "## AI-Delegator Result (ALL_MODELS_EXHAUSTED — PROVIDER_CIRCUIT_OPEN)"
+          : "## AI-Delegator Result (ALL_MODELS_EXHAUSTED)";
+      const trippedNote =
+        trippedList.length > 0
+          ? [
+              `- **provider_circuit_open:** ${trippedList.map((p) => `\`${p}\``).join(", ")} (fast-failing subsequent calls until cooldown expires)`,
+            ]
+          : [];
       return {
         isError: true,
         text: [
-          "## AI-Delegator Result (ALL_MODELS_EXHAUSTED)",
+          exhaustedHeader,
           `- **ready_strong_models:** ${formatReadyStrongModels(readyStrong)}`,
-          `Tried ${attemptsLimit} worker model(s), all hit rate-limit/quota or unavailability errors.`,
+          ...trippedNote,
+          `Tried ${attemptsTried} worker model(s)${attemptsTried < attemptsLimit ? ` (skipped ${attemptsLimit - attemptsTried} via provider circuit-breaker)` : ""}, all hit rate-limit/quota or unavailability errors.`,
           ...(exhaustedRollbackNote ? ["", `- ${exhaustedRollbackNote}`] : []),
           "",
           "### Attempted & Cooling Models",
@@ -2425,18 +2526,25 @@ export async function runDelegatedTask(options) {
     }
 
     let uiAlerts = [];
+    let syntaxAlerts = [];
     if (!readOnly && Array.isArray(gateEval?.delta?.allChanged) && gateEval.delta.allChanged.length > 0) {
       try {
         uiAlerts = detectUiQualityAlerts(inspectCwd, gateEval.delta.allChanged);
       } catch {
         uiAlerts = [];
       }
+      try {
+        syntaxAlerts = runAutoSyntaxCheck(inspectCwd, gateEval.delta.allChanged);
+      } catch {
+        syntaxAlerts = [];
+      }
     }
 
-    // Internal UI auto-fix retry when HIGH-severity WCAG contrast / XSS / missing-asset bugs are detected
+    // Internal Quality Gate auto-fix retry for HIGH-severity syntax or WCAG/XSS/asset bugs
     const highUiAlerts = uiAlerts.filter((a) => a.severity === "high");
+    const highGateDefects = [...syntaxAlerts, ...highUiAlerts];
     if (
-      highUiAlerts.length > 0 &&
+      highGateDefects.length > 0 &&
       !readOnly &&
       !autoRollbackOnFail &&
       !finalAttempt.execResult.timedOut &&
@@ -2445,17 +2553,17 @@ export async function runDelegatedTask(options) {
       remainingBudgetSec >= 20
     ) {
       retriesDone += 1;
-      const uiFixMsg = [
+      const gateFixMsg = [
         effectiveWorkerLang === "en" ? buildEnglishWorkerDirective() : "",
-        `[AUTO-FIX UI QUALITY GATE ${retriesDone}/${safeAutoFixRetries}] Fix these deterministic UI/WCAG/security defects in the changed frontend files without breaking tests:`,
-        ...uiAlerts.slice(0, 8).map((a) => `- [${a.severity.toUpperCase()}] ${a.message}`),
+        `[AUTO-FIX UI QUALITY GATE ${retriesDone}/${safeAutoFixRetries}] Fix these deterministic syntax/UI/WCAG/security defects in the changed files without breaking tests:`,
+        ...[...syntaxAlerts, ...uiAlerts].slice(0, 8).map((a) => `- [${a.severity.toUpperCase()}] ${a.message}`),
       ]
         .filter(Boolean)
         .join("\n");
       const uiRetryAttempt = await executor(
         resolved.path,
         {
-          message: uiFixMsg,
+          message: gateFixMsg,
           sessionId: finalAttempt.parsed.sessionId,
           fork: false,
           model: finalModel,
@@ -2517,19 +2625,39 @@ export async function runDelegatedTask(options) {
       } catch {
         uiAlerts = [];
       }
-      if (uiAlerts.filter((a) => a.severity === "high").length === 0) {
+      try {
+        syntaxAlerts = runAutoSyntaxCheck(inspectCwd, gateEval?.delta?.allChanged || []);
+      } catch {
+        syntaxAlerts = [];
+      }
+      if (syntaxAlerts.length === 0 && uiAlerts.filter((a) => a.severity === "high").length === 0) {
         autoFixSavedTurns += 1;
         autoFixNote = autoFixNote
           ? `${autoFixNote}; UI gate PASS`
-          : `${retriesDone}/${safeAutoFixRetries} (UI gate PASS — fixed WCAG/XSS defects automatically)`;
+          : `${retriesDone}/${safeAutoFixRetries} (UI gate PASS — fixed syntax/WCAG/XSS defects automatically)`;
       }
     }
 
+    const syntaxAlertLines = syntaxAlerts.slice(0, 6).map(
+      (a) => `SYNTAX [HIGH]: ${a.message}`
+    );
     const uiAlertLines = uiAlerts.slice(0, 6).map(
       (a) => `UI [${a.severity.toUpperCase()}]: ${a.message}`
     );
     if (uiAlerts.length > 6) {
       uiAlertLines.push(`UI [INFO]: +${uiAlerts.length - 6} more frontend quality alerts`);
+    }
+
+    const escalationAlerts = [];
+    const stillBrokenAfterRetry =
+      retriesDone > 0 &&
+      ((verifyResult !== null && !verifyResult.passed) ||
+        syntaxAlerts.length > 0 ||
+        uiAlerts.some((a) => a.severity === "high"));
+    if (stillBrokenAfterRetry) {
+      escalationAlerts.push(
+        "ESCALATE: Worker still failed after auto-fix retry — finish the remaining targeted fix directly on the strong model (inspect via delegate_diff) instead of looping."
+      );
     }
 
     const readyStrongModels =
@@ -2560,7 +2688,7 @@ export async function runDelegatedTask(options) {
       workerMcpNames: resolvedMcp.activeNames,
       inlineRiskDiff,
       autoFixNote,
-      extraAlerts: [...coverageAlerts, ...qualityAlerts, ...uiAlertLines],
+      extraAlerts: [...coverageAlerts, ...qualityAlerts, ...syntaxAlertLines, ...uiAlertLines, ...escalationAlerts],
       readyStrongModels,
     });
 
@@ -2646,7 +2774,7 @@ export async function getDelegatorStatus({
   const resolved = resolveOpenCodeBinary();
   const privacyProfile = resolvePrivacyProfile();
   const lines = [
-    `## AI-Delegator Status (v2.7.1 — Quality Parity)`,
+    `## AI-Delegator Status (v2.8.0 — Zero-Loss & Quality Parity)`,
     `- **platform:** ${process.platform} (${process.arch}) | **node:** ${process.version}`,
     `- **backend:** \`opencode\` | **binary:** ${resolved.path ? `\`${resolved.path}\` (${resolved.source})` : `NOT FOUND (${resolved.error})`}`,
     `- **privacy_profile:** \`${privacyProfile}\` | **rotation_strategy:** \`${getRotationStrategy()}\` | **worker_lang:** \`${resolveWorkerLang()}\``,
@@ -2729,6 +2857,12 @@ export async function getDelegatorStatus({
   );
   const state = loadRotationState(statePath);
   const now = Date.now();
+  const activeProvCircuits = Object.entries(state.providerCooldowns || {})
+    .filter(([, pcd]) => pcd && pcd.cooldownUntil > now)
+    .map(([prov, pcd]) => `\`${prov}\` (${formatDurationShort(pcd.cooldownUntil - now)})`);
+  if (activeProvCircuits.length > 0) {
+    lines.push(`- **provider_circuit_open:** ${activeProvCircuits.join(", ")}`);
+  }
 
   if (pool.length > 0) {
     if (verbose) {

@@ -1,6 +1,6 @@
 {
   "name": "ai-delegator",
-  "version": "2.7.1",
+  "version": "2.8.0",
   "description": "Universal MCP server & cross-client plugin that lets strong AI models delegate execution-heavy tasks to worker CLIs (OpenCode, etc.) through a hardened Git Safety Gateway with model rotation and privacy profiles.",
   "type": "module",
   "bin": {

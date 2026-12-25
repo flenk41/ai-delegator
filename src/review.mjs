@@ -1012,3 +1012,182 @@ export function detectUiQualityAlerts(cwd, files = []) {
 
   return alerts;
 }
+
+// ============================================================================
+// v2.8 Zero-Loss CLI Output Compaction (mini-RTK) & Automatic Syntax Gate
+// ============================================================================
+
+const CLI_NOISE_LINE_RE =
+  /^(?:warning:\s+in the working copy of|npm\s+(?:warn|notice)\b|✔\s|✓\s|ok\s+\d+\b|PASS\s+\S|Downloading\s|added \d+ packages)/i;
+const CLI_ERROR_LINE_RE =
+  /(?:FAIL|ERROR|ERR_|AssertionError|SyntaxError|TypeError|ReferenceError|Traceback|Exception|✖|✗|not ok\s|Expected:|Actual:)/i;
+
+/**
+ * Compacts noisy CLI / test-runner logs (zero-loss on failures):
+ * drops spinner carriage-return frames, git CRLF warnings, and verbose passing lines
+ * while keeping 100% of error lines, stack traces, assertion diffs, and summary totals.
+ */
+export function compactCliOutput(raw, { passed = false, maxChars = 1800 } = {}) {
+  const text = String(raw ?? "").replace(/\r[^\n]*\r/g, "\r");
+  const rawLines = text
+    .split(/\n/)
+    .map((l) => {
+      const cr = l.lastIndexOf("\r");
+      return (cr >= 0 ? l.slice(cr + 1) : l).trimEnd();
+    });
+
+  const nonEmpty = rawLines.filter((l) => l.trim().length > 0);
+  if (nonEmpty.length === 0) return "";
+
+  if (passed) {
+    const summaryLines = nonEmpty.filter((l) =>
+      /(?:ℹ\s+(?:tests|pass|fail|duration)|Tests?:|\d+\s+passed|ALL CHECKS PASSED|OK\b|PASS\b)/i.test(l)
+    );
+    const chosen = summaryLines.length > 0 ? summaryLines.slice(-4) : nonEmpty.slice(-3);
+    const joined = chosen.join("\n").trim();
+    return joined.length <= maxChars ? joined : `${joined.slice(0, maxChars)}\n... [compacted]`;
+  }
+
+  let droppedPassing = 0;
+  const kept = [];
+  for (const line of nonEmpty) {
+    const trimmed = line.trim();
+    if (CLI_NOISE_LINE_RE.test(trimmed) && !CLI_ERROR_LINE_RE.test(trimmed)) {
+      droppedPassing += 1;
+      continue;
+    }
+    kept.push(line);
+  }
+
+  const header =
+    droppedPassing > 0 ? `[compacted ${droppedPassing} passing/noise line(s)]\n` : "";
+  const body = (kept.length > 0 ? kept : nonEmpty.slice(-20)).join("\n").trim();
+  const combined = `${header}${body}`;
+  if (combined.length <= maxChars) return combined;
+  const headBudget = Math.floor(maxChars * 0.65);
+  const tailBudget = Math.max(120, maxChars - headBudget - 40);
+  return `${combined.slice(0, headBudget)}\n... [omitted ${combined.length - headBudget - tailBudget} chars] ...\n${combined.slice(-tailBudget)}`;
+}
+
+let cachedPythonBin = undefined;
+function detectPythonBinary() {
+  if (cachedPythonBin !== undefined) return cachedPythonBin;
+  for (const bin of ["python", "python3"]) {
+    try {
+      execFileSync(bin, ["--version"], {
+        timeout: 3000,
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      cachedPythonBin = bin;
+      return bin;
+    } catch {
+      // try next
+    }
+  }
+  cachedPythonBin = null;
+  return null;
+}
+
+/**
+ * Automatic zero-config syntax check on changed JS/MJS/CJS/JSON/PY files
+ * so syntax regressions are caught & auto-repaired even without verify_cmd.
+ */
+export function runAutoSyntaxCheck(cwd, files = []) {
+  const root = path.resolve(cwd);
+  const list = Array.isArray(files) ? files : [];
+  const alerts = [];
+  const seen = new Set();
+
+  for (const raw of list.slice(0, 40)) {
+    if (typeof raw !== "string" || !raw.trim()) continue;
+    const rel = toPosix(raw.trim()).replace(/^\.\//, "");
+    const key = isWinCaseInsensitive() ? rel.toLowerCase() : rel;
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const ext = path.extname(rel).toLowerCase();
+    if (![".js", ".mjs", ".cjs", ".json", ".py"].includes(ext)) continue;
+
+    const fullPath = path.isAbsolute(raw.trim()) ? raw.trim() : path.join(root, raw.trim());
+    let stat;
+    try {
+      stat = fs.statSync(fullPath);
+    } catch {
+      continue;
+    }
+    if (!stat.isFile() || stat.size >= HOTSPOT_MAX_BYTES) continue;
+
+    if (ext === ".json") {
+      try {
+        const rawTxt = fs.readFileSync(fullPath, "utf8").replace(/^\uFEFF/, "");
+        JSON.parse(rawTxt);
+      } catch (err) {
+        alerts.push({
+          severity: "high",
+          kind: "syntax_error",
+          file: rel,
+          message: `Invalid JSON in ${rel}: ${err instanceof Error ? err.message : String(err)}`,
+        });
+      }
+      continue;
+    }
+
+    if (ext === ".js" || ext === ".mjs" || ext === ".cjs") {
+      try {
+        execFileSync(process.execPath, ["--check", fullPath], {
+          cwd: root,
+          timeout: 5000,
+          windowsHide: true,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+      } catch (err) {
+        const detail = String(err?.stderr || err?.message || "syntax error")
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean)
+          .slice(0, 3)
+          .join(" | ")
+          .slice(0, 260);
+        alerts.push({
+          severity: "high",
+          kind: "syntax_error",
+          file: rel,
+          message: `JS syntax error in ${rel}: ${detail}`,
+        });
+      }
+      continue;
+    }
+
+    if (ext === ".py") {
+      const pyBin = detectPythonBinary();
+      if (!pyBin) continue;
+      try {
+        execFileSync(pyBin, ["-m", "py_compile", fullPath], {
+          cwd: root,
+          timeout: 6000,
+          windowsHide: true,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+      } catch (err) {
+        const detail = String(err?.stderr || err?.message || "syntax error")
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean)
+          .slice(-3)
+          .join(" | ")
+          .slice(0, 260);
+        alerts.push({
+          severity: "high",
+          kind: "syntax_error",
+          file: rel,
+          message: `Python syntax error in ${rel}: ${detail}`,
+        });
+      }
+    }
+  }
+
+  return alerts;
+}

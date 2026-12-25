@@ -309,7 +309,7 @@ test("Worktree auto-detection, cross-process lock, path traversal defense, non-g
       method: "tools/call",
       params: { name: "delegate_status", arguments: {} },
     });
-    assert.match(rpc.result.content[0].text, /AI-Delegator Status \(v2\.7/);
+    assert.match(rpc.result.content[0].text, /AI-Delegator Status \(v2\.8/);
   } finally {
     try {
       execFileSync("git", ["worktree", "remove", "--force", wtPath], { cwd: repo.dir });
