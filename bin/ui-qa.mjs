@@ -394,6 +394,7 @@ export async function runUiQa(options = {}) {
         "--no-default-browser-check",
         "--disable-extensions",
         "--disable-background-networking",
+        "--no-proxy-server",
         "--mute-audio",
         `--remote-debugging-port=${debugPort}`,
         `--user-data-dir=${userDataDir}`,
@@ -472,7 +473,7 @@ export async function runUiQa(options = {}) {
         });
       });
 
-      await client.send("Page.navigate", { url });
+      await client.send("Page.navigate", { url }, timeoutMs);
       await loadDone;
       if (settleMs > 0) await new Promise((r) => setTimeout(r, settleMs));
 
