@@ -861,12 +861,36 @@ function looksLikeServiceConnectionError(stderr, stdout) {
   );
 }
 
+export function resolveStandaloneDefault(explicit, env = process.env) {
+  if (typeof explicit === "boolean") return explicit;
+  const raw = env?.AI_DELEGATOR_STANDALONE ?? env?.OPENCODE_STANDALONE;
+  if (raw !== undefined && String(raw).trim() !== "") {
+    const v = String(raw).trim().toLowerCase();
+    if (v === "0" || v === "false" || v === "no" || v === "off") return false;
+    if (v === "1" || v === "true" || v === "yes" || v === "on") return true;
+  }
+  return true;
+}
+
+function computeReadyStrongModels(pool, statePath) {
+  if (!Array.isArray(pool) || pool.length === 0) return [];
+  const state = loadRotationState(statePath);
+  const now = Date.now();
+  return pool.filter((m) => {
+    if (classifyModelTier(m) !== "strong") return false;
+    const cd = state.cooldowns[m];
+    return !(cd && cd.cooldownUntil > now);
+  });
+}
+
+function formatReadyStrongModels(readyStrong) {
+  return Array.isArray(readyStrong) && readyStrong.length > 0
+    ? readyStrong.map((m) => `\`${m}\``).join(", ")
+    : "none — handle directly on strong model";
+}
+
 async function fetchAllModelsRaw(binPath) {
-  const standalone =
-    process.env.AI_DELEGATOR_STANDALONE === "1" ||
-    process.env.AI_DELEGATOR_STANDALONE === "true" ||
-    process.env.OPENCODE_STANDALONE === "1" ||
-    process.env.OPENCODE_STANDALONE === "true";
+  const standalone = resolveStandaloneDefault(undefined);
 
   const args = standalone ? ["models", "--standalone"] : ["models"];
   let res = await spawnCapture(binPath, args, { timeoutMs: 25_000 });
@@ -949,6 +973,7 @@ export function formatCompactReport({
   inlineRiskDiff = null,
   autoFixNote = null,
   extraAlerts = [],
+  readyStrongModels = null,
 }) {
   const lines = [];
   const gateFailed =
@@ -982,6 +1007,9 @@ export function formatCompactReport({
   lines.push(
     `- **status:** backend=\`${backend}\`, exit=${execResult.code}${execResult.stalled ? " (STALLED — no output)" : execResult.timedOut ? " (TIMED OUT)" : ""}, duration=${durationSec}s${retriedStandalone ? ", standalone-fallback" : ""}, privacy=\`${privacyProfile}\``
   );
+  if ((execResult.stalled || execResult.timedOut) && readyStrongModels !== null) {
+    lines.push(`- **ready_strong_models:** ${formatReadyStrongModels(readyStrongModels)}`);
+  }
   if (model) lines.push(`- **model:** \`${model}\``);
   if (Array.isArray(workerMcpNames) && workerMcpNames.length > 0) {
     lines.push(`- **worker_mcp:** ${workerMcpNames.map((n) => `\`${n}\``).join(", ")}`);
@@ -1588,11 +1616,7 @@ export async function runDelegatedTask(options) {
     worktree: requestedWorktree,
     archived = true,
     autoApprove = true,
-    standalone =
-      process.env.AI_DELEGATOR_STANDALONE === "1" ||
-      process.env.AI_DELEGATOR_STANDALONE === "true" ||
-      process.env.OPENCODE_STANDALONE === "1" ||
-      process.env.OPENCODE_STANDALONE === "true",
+    standalone: requestedStandalone,
     includeDiff = "stat",
     maxOutputChars = DEFAULT_COMPACT_MAX_CHARS,
     timeoutSec = 150,
@@ -1620,6 +1644,8 @@ export async function runDelegatedTask(options) {
     quality = null,
     excludeModels = [],
   } = options;
+
+  const standalone = resolveStandaloneDefault(requestedStandalone);
 
   if (backend !== "opencode") {
     return {
@@ -1867,10 +1893,12 @@ export async function runDelegatedTask(options) {
         (c) =>
           `- \`${c.model}\`: cooldown ${formatDurationShort(c.remainingMs)} remaining (hits=${c.hits})`
       );
+      const readyStrong = computeReadyStrongModels(pool, statePath);
       return {
         isError: true,
         text: [
           "## AI-Delegator Result (ALL_MODELS_EXHAUSTED)",
+          `- **ready_strong_models:** ${formatReadyStrongModels(readyStrong)}`,
           "All eligible worker models are currently on rate-limit/quota cooldown.",
           "",
           "### Cooling Models",
@@ -2114,10 +2142,12 @@ export async function runDelegatedTask(options) {
         (c) =>
           `- \`${c.model}\`: already cooling (${formatDurationShort(c.remainingMs)} left)`
       );
+      const readyStrong = computeReadyStrongModels(pool, statePath);
       return {
         isError: true,
         text: [
           "## AI-Delegator Result (ALL_MODELS_EXHAUSTED)",
+          `- **ready_strong_models:** ${formatReadyStrongModels(readyStrong)}`,
           `Tried ${attemptsLimit} worker model(s), all hit rate-limit/quota or unavailability errors.`,
           ...(exhaustedRollbackNote ? ["", `- ${exhaustedRollbackNote}`] : []),
           "",
@@ -2502,6 +2532,11 @@ export async function runDelegatedTask(options) {
       uiAlertLines.push(`UI [INFO]: +${uiAlerts.length - 6} more frontend quality alerts`);
     }
 
+    const readyStrongModels =
+      finalAttempt.execResult.stalled || finalAttempt.execResult.timedOut
+        ? computeReadyStrongModels(pool, statePath)
+        : null;
+
     const formatted = formatCompactReport({
       parsed: finalAttempt.parsed,
       execResult: finalAttempt.execResult,
@@ -2526,6 +2561,7 @@ export async function runDelegatedTask(options) {
       inlineRiskDiff,
       autoFixNote,
       extraAlerts: [...coverageAlerts, ...qualityAlerts, ...uiAlertLines],
+      readyStrongModels,
     });
 
     // Record lightweight persistent telemetry in <stateDir>/stats.json
@@ -2610,7 +2646,7 @@ export async function getDelegatorStatus({
   const resolved = resolveOpenCodeBinary();
   const privacyProfile = resolvePrivacyProfile();
   const lines = [
-    `## AI-Delegator Status (v2.6 — Anti-Miss Review)`,
+    `## AI-Delegator Status (v2.7.1 — Quality Parity)`,
     `- **platform:** ${process.platform} (${process.arch}) | **node:** ${process.version}`,
     `- **backend:** \`opencode\` | **binary:** ${resolved.path ? `\`${resolved.path}\` (${resolved.source})` : `NOT FOUND (${resolved.error})`}`,
     `- **privacy_profile:** \`${privacyProfile}\` | **rotation_strategy:** \`${getRotationStrategy()}\` | **worker_lang:** \`${resolveWorkerLang()}\``,

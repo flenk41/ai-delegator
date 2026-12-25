@@ -9,7 +9,7 @@
 
 <img width="875" height="565" alt="image" src="https://github.com/user-attachments/assets/d8ae0d3a-667a-443f-8b96-025fa84ed199" />
 
-# AI-Delegator v2.7.0 — Quality Parity Engine + Anti-Miss Review + Token Optimizer + MCP Proxy
+# AI-Delegator v2.7.1 — Quality Parity Engine + Anti-Miss Review + Token Optimizer + MCP Proxy
 
 🇬🇧 **English** | 🇷🇺 **[Русский](README.ru.md)**
 

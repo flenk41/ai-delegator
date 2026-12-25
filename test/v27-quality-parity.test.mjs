@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 
 import { TOOLS } from "../src/mcp.mjs";
-import { runDelegatedTask } from "../src/opencode.mjs";
+import { resolveStandaloneDefault, runDelegatedTask } from "../src/opencode.mjs";
 import { detectUiQualityAlerts, parseCssColor, wcagContrastRatio } from "../src/review.mjs";
 import { classifyModelTier, filterModelsByQuality, rankFreeModels } from "../src/rotation.mjs";
 
@@ -212,5 +212,161 @@ test("v2.7 UI auto-fix retry automatically sends WCAG contrast bugs back to work
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
     fs.rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
+test("v2.7.1 standalone defaults to true (preventing daemon zombie writes) with env/arg opt-out", async () => {
+  assert.equal(resolveStandaloneDefault(undefined, {}), true);
+  assert.equal(resolveStandaloneDefault(undefined, { AI_DELEGATOR_STANDALONE: "0" }), false);
+  assert.equal(resolveStandaloneDefault(undefined, { AI_DELEGATOR_STANDALONE: "false" }), false);
+  assert.equal(resolveStandaloneDefault(undefined, { OPENCODE_STANDALONE: "0" }), false);
+  assert.equal(resolveStandaloneDefault(false, { AI_DELEGATOR_STANDALONE: "1" }), false);
+  assert.equal(resolveStandaloneDefault(true, { AI_DELEGATOR_STANDALONE: "0" }), true);
+
+  const dir = makeTempDir("aidel-v271-std-");
+  const stateDir = makeTempDir("aidel-v271-std-st-");
+  const prevStd = process.env.AI_DELEGATOR_STANDALONE;
+  delete process.env.AI_DELEGATOR_STANDALONE;
+  try {
+    let seenStandalone = null;
+    await runDelegatedTask({
+      message: "Check standalone default",
+      cwd: dir,
+      includeDiff: "none",
+      statePath: path.join(stateDir, "rot.json"),
+      locksDir: path.join(stateDir, "locks"),
+      snapshotsPath: path.join(stateDir, "snaps.json"),
+      executor: async (_bin, opts) => {
+        seenStandalone = opts.standalone;
+        return mockAttempt();
+      },
+    });
+    assert.equal(seenStandalone, true);
+  } finally {
+    if (prevStd === undefined) delete process.env.AI_DELEGATOR_STANDALONE;
+    else process.env.AI_DELEGATOR_STANDALONE = prevStd;
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
+test("v2.7.1 surfaces ready_strong_models directly in STALLED and ALL_MODELS_EXHAUSTED output", async () => {
+  const dir = makeTempDir("aidel-v271-ready-");
+  const stateDir = makeTempDir("aidel-v271-ready-st-");
+  const prevFb = process.env.AI_DELEGATOR_FALLBACK_MODELS;
+  process.env.AI_DELEGATOR_FALLBACK_MODELS =
+    "opencode/big-pickle,opencode/deepseek-v4.1-flash-free,opencode/nemotron-3.5-lightning-free";
+  try {
+    // 1) Stall on big-pickle with partial file edit (no rotation) -> shows remaining ready strong model
+    const stalled = await runDelegatedTask({
+      message: "Partial edit stall",
+      cwd: dir,
+      includeDiff: "none",
+      statePath: path.join(stateDir, "rot1.json"),
+      locksDir: path.join(stateDir, "locks"),
+      snapshotsPath: path.join(stateDir, "snaps.json"),
+      executor: async () => {
+        fs.writeFileSync(path.join(dir, "part.txt"), "halfway");
+        return {
+          execResult: { code: 1, stderr: "", stdout: "", timedOut: true, stalled: true, durationMs: 45000 },
+          parsed: {
+            parsedJson: true,
+            sessionId: "ses_stall",
+            finalText: "",
+            postToolText: "",
+            toolCounts: { write: 1 },
+            readFiles: [],
+            tokens: { input: 100, output: 10, reasoning: 0, cacheRead: 0, cacheWrite: 0 },
+            totalCost: 0,
+            errors: [],
+          },
+          retriedStandalone: false,
+        };
+      },
+    });
+    assert.equal(stalled.isError, true);
+    assert.match(stalled.text, /STALLED/);
+    assert.match(stalled.text, /ready_strong_models:.*opencode\/deepseek-v4\.1-flash-free/);
+    assert.doesNotMatch(stalled.text, /ready_strong_models:.*nemotron-3\.5-lightning-free/);
+
+    // 2) All models hit 429 -> ALL_MODELS_EXHAUSTED shows ready_strong_models: none — handle directly
+    const exhausted = await runDelegatedTask({
+      message: "All 429",
+      cwd: dir,
+      includeDiff: "none",
+      statePath: path.join(stateDir, "rot2.json"),
+      locksDir: path.join(stateDir, "locks"),
+      snapshotsPath: path.join(stateDir, "snaps.json"),
+      executor: async () => ({
+        execResult: { code: 1, stderr: "429 Too Many Requests", stdout: "", timedOut: false, stalled: false, durationMs: 50 },
+        parsed: {
+          parsedJson: false,
+          sessionId: null,
+          finalText: "",
+          postToolText: "",
+          toolCounts: {},
+          readFiles: [],
+          tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 },
+          totalCost: 0,
+          errors: ["429 rate limit exceeded"],
+        },
+        retriedStandalone: false,
+      }),
+    });
+    assert.equal(exhausted.isError, true);
+    assert.match(exhausted.text, /ALL_MODELS_EXHAUSTED/);
+    assert.match(exhausted.text, /ready_strong_models:.*none — handle directly/);
+  } finally {
+    if (prevFb === undefined) delete process.env.AI_DELEGATOR_FALLBACK_MODELS;
+    else process.env.AI_DELEGATOR_FALLBACK_MODELS = prevFb;
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
+test("v2.7.1 UI quality gate detects CSS display overriding HTML hidden attribute without false positives", () => {
+  const dir = makeTempDir("aidel-v271-hidden-");
+  try {
+    // 1) Buggy: HTML uses boolean `hidden` on <svg>, CSS sets display:flex + only scoped `.modal[hidden]` (no global `[hidden]`)
+    fs.mkdirSync(path.join(dir, "buggy"), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, "buggy/index.html"),
+      `<link rel="stylesheet" href="styles.css"><button><svg class="icon-play"></svg><svg class="icon-pause" hidden></svg></button>`
+    );
+    fs.writeFileSync(
+      path.join(dir, "buggy/styles.css"),
+      `body { color: #f3f6fc; background: #0c101a; }\n.modal[hidden] { display: none; }\nbutton svg { display: inline-flex; }\n`
+    );
+    const buggyAlerts = detectUiQualityAlerts(dir, ["buggy/index.html", "buggy/styles.css"]);
+    assert.ok(
+      buggyAlerts.some((a) => a.kind === "css_hidden_override" && a.severity === "medium"),
+      `expected css_hidden_override, got: ${JSON.stringify(buggyAlerts)}`
+    );
+
+    // 2) Fixed: CSS declares `[hidden] { display: none !important; }` -> 0 alerts
+    fs.mkdirSync(path.join(dir, "fixed"), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, "fixed/index.html"),
+      `<link rel="stylesheet" href="styles.css"><button><svg class="icon-pause" hidden></svg></button>`
+    );
+    fs.writeFileSync(
+      path.join(dir, "fixed/styles.css"),
+      `[hidden] { display: none !important; }\nbutton svg { display: inline-flex; }\n`
+    );
+    assert.deepEqual(detectUiQualityAlerts(dir, ["fixed/index.html", "fixed/styles.css"]), []);
+
+    // 3) False-positive guard: aria-hidden="true", class="hidden", and <input type="hidden"> must NOT trigger
+    fs.mkdirSync(path.join(dir, "safe"), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, "safe/index.html"),
+      `<link rel="stylesheet" href="styles.css"><input type="hidden" name="id"><span class="hidden" aria-hidden="true">x</span>`
+    );
+    fs.writeFileSync(
+      path.join(dir, "safe/styles.css"),
+      `.row { display: flex; }\n`
+    );
+    assert.deepEqual(detectUiQualityAlerts(dir, ["safe/index.html", "safe/styles.css"]), []);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

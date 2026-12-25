@@ -1,4 +1,4 @@
-# AI-Delegator v2.7.0 — Quality Parity Engine + Anti-Miss Review + Оптимизатор токенов + MCP-прокси
+# AI-Delegator v2.7.1 — Quality Parity Engine + Anti-Miss Review + Оптимизатор токенов + MCP-прокси
 
 <p align="center">
   <img width="1024" height="1024" alt="752c609d-755d-49ab-a864-2f3a3fe356e9" src="https://github.com/user-attachments/assets/88d86679-19c2-4fa5-a32f-724c27ae193d" />

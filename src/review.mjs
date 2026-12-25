@@ -857,16 +857,76 @@ function scanHtmlQuality(cwd, rel, content) {
   return alerts;
 }
 
+function htmlUsesHiddenAttribute(content) {
+  const tagRe = /<([a-z][a-z0-9-]*)(\s[^>]*?)>/gi;
+  let m;
+  while ((m = tagRe.exec(String(content ?? ""))) !== null) {
+    const tag = m[1].toLowerCase();
+    const attrs = m[2];
+    if (tag === "input" && /\btype\s*=\s*["']?hidden\b/i.test(attrs)) continue;
+    // Strip quoted attribute values so class="hidden" or data-state="hidden" won't false-match
+    const stripped = attrs.replace(/=\s*(?:"[^"]*"|'[^']*')/g, '=""');
+    if (/(?:^|[\s/])hidden(?=\s*=\s*""|\s|\/|$)/i.test(stripped)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function cssHasHiddenOverrideRisk(content) {
+  const blocks = extractCssBlocks(content);
+  let hasGlobalHiddenGuard = false;
+  let hasDisplayRule = false;
+  for (const b of blocks) {
+    const disp = String(b.decls.display || "").trim().toLowerCase();
+    if (!disp) continue;
+    const selectors = b.selector.split(",").map((s) => s.trim());
+    if (disp === "none" && selectors.some((s) => /^(?:\*\s*)?\[hidden\]$/i.test(s))) {
+      hasGlobalHiddenGuard = true;
+    } else if (disp !== "none" && !/^(?:html|body)$/i.test(b.selector)) {
+      hasDisplayRule = true;
+    }
+  }
+  return { risky: hasDisplayRule && !hasGlobalHiddenGuard, hasGlobalHiddenGuard, hasDisplayRule };
+}
+
+function extractLocalStylesheetRefs(cwd, htmlRel, htmlContent) {
+  const refs = [];
+  const htmlDir = path.dirname(path.join(cwd, htmlRel));
+  const linkRe = /<link\b[^>]*\bhref=["']([^"']+)["'][^>]*>/gi;
+  let m;
+  while ((m = linkRe.exec(String(htmlContent ?? ""))) !== null) {
+    const ref = m[1].trim();
+    if (!ref || /^(?:https?:|\/\/|data:|mailto:|#)/i.test(ref)) continue;
+    const cleanRef = ref.split(/[?#]/)[0];
+    if (!/\.css$/i.test(cleanRef)) continue;
+    const relNoLead = cleanRef.replace(/^\/+/, "");
+    const candA = path.join(htmlDir, relNoLead);
+    const candB = path.join(cwd, relNoLead);
+    const found = fs.existsSync(candA) ? candA : fs.existsSync(candB) ? candB : null;
+    if (found) {
+      refs.push({
+        fullPath: found,
+        rel: toPosix(path.relative(cwd, found)).replace(/^\.\//, ""),
+      });
+    }
+  }
+  return refs;
+}
+
 /**
  * Deterministic zero-dependency UI/Frontend quality gate for changed web files:
  * catches WCAG 2.1 contrast failures (<3.0:1), undefined CSS custom properties,
- * unescaped innerHTML XSS interpolations, raw enum button text, and broken local assets.
+ * CSS `[hidden]` attribute overrides, unescaped innerHTML XSS interpolations,
+ * raw enum button text, and broken local assets.
  */
 export function detectUiQualityAlerts(cwd, files = []) {
   const root = path.resolve(cwd);
   const list = Array.isArray(files) ? files : [];
   const alerts = [];
   const seenFiles = new Set();
+  const cssContents = new Map();
+  const htmlHiddenFiles = [];
 
   for (const raw of list) {
     if (typeof raw !== "string" || !raw.trim()) continue;
@@ -894,9 +954,60 @@ export function detectUiQualityAlerts(cwd, files = []) {
     }
     if (content.includes("\u0000")) continue;
 
-    if (ext === ".css") alerts.push(...scanCssQuality(rel, content));
-    else if (ext === ".html" || ext === ".htm") alerts.push(...scanHtmlQuality(root, rel, content));
-    else alerts.push(...scanFrontendJsQuality(rel, content));
+    if (ext === ".css") {
+      cssContents.set(key, { rel, content });
+      alerts.push(...scanCssQuality(rel, content));
+    } else if (ext === ".html" || ext === ".htm") {
+      if (htmlUsesHiddenAttribute(content)) {
+        htmlHiddenFiles.push({ rel, content });
+      }
+      alerts.push(...scanHtmlQuality(root, rel, content));
+    } else {
+      alerts.push(...scanFrontendJsQuality(rel, content));
+    }
+  }
+
+  // Cross-file check: HTML boolean `hidden` attribute can be broken by author CSS `display` rules
+  // unless the stylesheet explicitly declares `[hidden] { display: none !important; }`.
+  if (htmlHiddenFiles.length > 0) {
+    const reportedHiddenCss = new Set();
+    for (const hf of htmlHiddenFiles) {
+      const linked = extractLocalStylesheetRefs(root, hf.rel, hf.content);
+      const targets = [];
+      for (const l of linked) {
+        const k = isWinCaseInsensitive() ? l.rel.toLowerCase() : l.rel;
+        if (cssContents.has(k)) {
+          targets.push(cssContents.get(k));
+        } else {
+          try {
+            const st = fs.statSync(l.fullPath);
+            if (st.isFile() && st.size < HOTSPOT_MAX_BYTES) {
+              const txt = fs.readFileSync(l.fullPath, "utf8");
+              if (!txt.includes("\u0000")) targets.push({ rel: l.rel, content: txt });
+            }
+          } catch {
+            // ignore
+          }
+        }
+      }
+      if (targets.length === 0) {
+        for (const entry of cssContents.values()) targets.push(entry);
+      }
+      for (const css of targets) {
+        const cssKey = isWinCaseInsensitive() ? css.rel.toLowerCase() : css.rel;
+        if (reportedHiddenCss.has(cssKey)) continue;
+        const check = cssHasHiddenOverrideRisk(css.content);
+        if (check.risky) {
+          reportedHiddenCss.add(cssKey);
+          alerts.push({
+            severity: "medium",
+            kind: "css_hidden_override",
+            file: css.rel,
+            message: `HTML \`hidden\` attribute (in ${hf.rel}) may be overridden by CSS \`display\` rules in ${css.rel} — add \`[hidden] { display: none !important; }\``,
+          });
+        }
+      }
+    }
   }
 
   return alerts;

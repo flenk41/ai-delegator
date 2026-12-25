@@ -11,7 +11,7 @@ import {
 
 const SERVER_INFO = {
   name: "ai-delegator",
-  version: "2.7.0",
+  version: "2.7.1",
 };
 
 const SUPPORTED_PROTOCOLS = new Set([
