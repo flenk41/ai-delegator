@@ -53,6 +53,21 @@ Both Node.js ESM apps (0 external npm deps, REST API + interactive Russian UI + 
 
 *Honesty note:* on PulseBoard, 3 top free OpenCode models hit upstream rate limits and `v2.6.2` automatically rotated to `opencode/nemotron-3.5-lightning-free` (1.03M worker tokens at \$0.00, 39/39 tests PASS) — proving the Stall Watchdog & failover even under heavy free-tier congestion, at the trade-off of longer wall time.
 
+### D. Real 3D Hero Asset in Blender 5.3 (`v2.7.1`, Cycles GPU RTX 3050 OPTIX, `80 spp`)
+
+![AI-Delegator v2.7.1 — Blender 5.3 3D Asset A/B Benchmark](assets/bench_blender_3d_model_en.png)
+
+Both runs built the exact same procedural game-ready 3D prop (**"Abyssal Relic Lantern"**, `0.65 m` tall, 100% procedural PBR materials, `.blend` + `.glb` + two `1280×960` Cycles OPTIX renders at 80 spp, `AgX`, both passing `verify_model.py`). In the delegated run, **100% of the Python modeling/shader code** was written & polished by the free worker `opencode/iceman-free` (\$0.00, 9 calls) while the strong model acted strictly as Art Director via visual render inspection:
+
+| Metric | Without Plugin (`direct`) | With AI-Delegator `v2.7.1` (`iceman-free`) | Delta |
+| :--- | ---: | ---: | ---: |
+| **Expensive output tokens (strong model)** | 84,876 | **58,173** | **−31.5%** (−26,703) |
+| **Fresh tokens (`in + out`, strong model)** | 225,346 | **212,592** | **−5.7%** (−12,754) |
+| **Total strong-model tokens (incl. cache)** | 1,984,848 | **1,431,977** | **−27.9%** (−552,871) |
+| **Free worker tokens (`$0.00`, 9 calls)** | 0 | 127,169 fresh + 938,496 cache (1.07M total) | **\$0.00** |
+| **Active build + render time** | **830 s (13.8 min)** | 1,307 s (21.8 min) | +57% (+8.0 min) |
+| **Evaluated geometry & verifier** | 33 objs / 53,461 verts / PASS | 127 objs / 20,480 verts / PASS | Full visual parity |
+
 ---
 
 ## 0.1 v2.6.1 Side-by-Side Breakdown (Zerno Progression & Initial Blender Run)

@@ -35,6 +35,10 @@ Works across **Antigravity**, **Cursor**, **Claude Code**, **Claude Desktop**, *
 
 ![AI-Delegator v2.6.2 — Live Websites A/B Benchmark](assets/bench_live_websites_en.png)
 
+### 4. Real 3D Asset in Blender 5.3 (`v2.7.1`, Cycles RTX 3050 OPTIX, `80 spp`)
+
+![AI-Delegator v2.7.1 — Blender 5.3 3D Asset A/B Benchmark](assets/bench_blender_3d_model_en.png)
+
 ---
 
 ## Install in 1 Message to Your AI

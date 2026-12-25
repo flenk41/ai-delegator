@@ -36,6 +36,10 @@
 
 ![AI-Delegator v2.6.2 — Замер на 2 живых сайтах](assets/bench_live_websites_ru.png)
 
+### 4. Живая 3D-модель в Blender 5.3 (`v2.7.1`, Cycles RTX 3050 OPTIX, `80 spp`)
+
+![AI-Delegator v2.7.1 — Замер на живой 3D-модели в Blender 5.3](assets/bench_blender_3d_model_ru.png)
+
 ---
 
 ## Установка за 1 сообщение вашему ИИ
