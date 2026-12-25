@@ -63,6 +63,7 @@ import {
   parseCoverageBlock,
   resolveWorkerLang,
   runAutoSyntaxCheck,
+  verifyFindingsEvidence,
 } from "./review.mjs";
 
 const ANSI_REGEX =
@@ -1517,7 +1518,9 @@ async function runCrossCheckTask({
     };
   }
 
-  const merged = mergeFindings(runs.map((r) => ({ model: r.model, text: r.text })));
+  const mergedRaw = mergeFindings(runs.map((r) => ({ model: r.model, text: r.text })));
+  const evidenceCheck = verifyFindingsEvidence(options.cwd || process.cwd(), mergedRaw);
+  const merged = evidenceCheck.findings;
   const N = runs.length;
   const agreed = merged.filter((e) => e.support >= 2);
   const uniqueEntries = merged.filter((e) => e.support < 2);
@@ -1548,14 +1551,25 @@ async function runCrossCheckTask({
     sumTokens.cacheRead > 0 ? `, cache_read=${sumTokens.cacheRead}` : ""
   }${sumCost > 0 ? `, cost=$${sumCost.toFixed(4)}` : ""}`;
 
+  const evidenceTag = (e) => {
+    const st = e?.evidence?.status;
+    if (st === "verified") return " [verified]";
+    if (st === "unverified_file") return " [UNVERIFIED file — check manually]";
+    if (st === "unverified_line") return ` [UNVERIFIED line > ${e.evidence.totalLines} — check manually]`;
+    return "";
+  };
   const findingLines = [];
   for (const e of agreed) {
-    findingLines.push(`- [${e.support}/${N}] ${e.line}`);
+    findingLines.push(`- [${e.support}/${N}] ${e.line}${evidenceTag(e)}`);
   }
   for (const e of uniqueEntries) {
-    findingLines.push(`- [only ${shortModelName(e.models[0])}] (needs review) ${e.line}`);
+    findingLines.push(`- [only ${shortModelName(e.models[0])}] (needs review) ${e.line}${evidenceTag(e)}`);
   }
   const findingsBody = findingLines.join("\n") || "(no numbered/bulleted findings extracted)";
+  const evidenceSummaryLine =
+    evidenceCheck.checkedCount > 0
+      ? `- **evidence_verified:** ${evidenceCheck.verifiedCount}/${evidenceCheck.checkedCount} cited file/line references confirmed on disk`
+      : null;
 
   const modelsStr = runs.map((r) => `\`${r.model}\``).join(", ");
   const coverageLines = runs
@@ -1592,6 +1606,7 @@ async function runCrossCheckTask({
     `- **models:** ${modelsStr}`,
     `- **run_reports:** ${runReportsStr}`,
     `- **worker_tokens:** ${tokenLine}`,
+    ...(evidenceSummaryLine ? [evidenceSummaryLine] : []),
     ...(noteLine ? [`- **note:** ${noteLine}`] : []),
     "",
     `### Cross-Check (${N} models)`,
@@ -1616,6 +1631,7 @@ async function runCrossCheckTask({
     `- **models:** ${modelsStr}`,
     `- **run_reports:** ${runReportsStr}`,
     `- **worker_tokens:** ${tokenLine}`,
+    ...(evidenceSummaryLine ? [evidenceSummaryLine] : []),
     ...(noteLine ? [`- **note:** ${noteLine}`] : []),
     "",
     `### Cross-Check (${N} models)`,
@@ -2774,7 +2790,7 @@ export async function getDelegatorStatus({
   const resolved = resolveOpenCodeBinary();
   const privacyProfile = resolvePrivacyProfile();
   const lines = [
-    `## AI-Delegator Status (v2.8.0 — Zero-Loss & Quality Parity)`,
+    `## AI-Delegator Status (v2.9.0 — Visual QA, Evidence & Zero-Loss)`,
     `- **platform:** ${process.platform} (${process.arch}) | **node:** ${process.version}`,
     `- **backend:** \`opencode\` | **binary:** ${resolved.path ? `\`${resolved.path}\` (${resolved.source})` : `NOT FOUND (${resolved.error})`}`,
     `- **privacy_profile:** \`${privacyProfile}\` | **rotation_strategy:** \`${getRotationStrategy()}\` | **worker_lang:** \`${resolveWorkerLang()}\``,

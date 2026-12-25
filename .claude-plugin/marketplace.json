@@ -1,0 +1,19 @@
+{
+  "name": "ai-delegator",
+  "owner": {
+    "name": "flenk41",
+    "url": "https://github.com/flenk41"
+  },
+  "metadata": {
+    "description": "AI-Delegator — Zero-Loss MCP proxy, real headless browser UI QA, Independent Critic Mode, and Hardened Git Safety Gateway for OpenCode workers.",
+    "version": "2.9.0"
+  },
+  "plugins": [
+    {
+      "name": "ai-delegator",
+      "source": "./",
+      "description": "Zero-dependency MCP server + Progressive Disclosure Agent Skills (ai-delegate, ai-delegate-ui, ai-critic) + Zero-Loss --wrap-mcp proxy + headless browser UI QA.",
+      "version": "2.9.0"
+    }
+  ]
+}

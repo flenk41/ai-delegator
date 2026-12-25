@@ -328,9 +328,15 @@ export function buildMcpEntry({
 }
 
 function loadTemplates() {
+  const readSkill = (name, fallbackPath) => {
+    const p = path.join(ROOT_DIR, "skills", name, "SKILL.md");
+    return fs.existsSync(p) ? fs.readFileSync(p, "utf8") : fs.readFileSync(fallbackPath, "utf8");
+  };
   return {
     agentsMd: fs.readFileSync(path.join(ROOT_DIR, "templates", "AGENTS.md"), "utf8"),
     skillMd: fs.readFileSync(path.join(ROOT_DIR, "templates", "SKILL.md"), "utf8"),
+    skillUiMd: readSkill("ai-delegate-ui", path.join(ROOT_DIR, "templates", "SKILL.md")),
+    skillCriticMd: readSkill("ai-critic", path.join(ROOT_DIR, "templates", "SKILL.md")),
     cursorRule: fs.readFileSync(
       path.join(ROOT_DIR, "templates", "cursor-rule.mdc"),
       "utf8"
@@ -355,7 +361,7 @@ export function installAntigravity(options) {
   const pluginJson = {
     name: "ai-delegator",
     displayName: "AI-Delegator",
-    version: "2.8.0",
+    version: "2.9.0",
     description:
       "Delegate coding, refactoring, testing, and repo audits to worker CLIs (OpenCode) via MCP with a hardened Git Safety Gateway, model rotation, and privacy profiles.",
     logo: "assets/logo.svg",
@@ -382,6 +388,16 @@ export function installAntigravity(options) {
   writeFileEnsuringDir(
     path.join(pluginDir, "skills", "ai-delegate", "SKILL.md"),
     templates.skillMd,
+    dryRun
+  );
+  writeFileEnsuringDir(
+    path.join(pluginDir, "skills", "ai-delegate-ui", "SKILL.md"),
+    templates.skillUiMd,
+    dryRun
+  );
+  writeFileEnsuringDir(
+    path.join(pluginDir, "skills", "ai-critic", "SKILL.md"),
+    templates.skillCriticMd,
     dryRun
   );
   writeFileEnsuringDir(
@@ -449,6 +465,16 @@ export function installClaudeCode(options) {
   }
 
   writeFileEnsuringDir(skillPath, templates.skillMd, dryRun);
+  writeFileEnsuringDir(
+    path.join(claudeDir, "skills", "ai-delegate-ui", "SKILL.md"),
+    templates.skillUiMd,
+    dryRun
+  );
+  writeFileEnsuringDir(
+    path.join(claudeDir, "skills", "ai-critic", "SKILL.md"),
+    templates.skillCriticMd,
+    dryRun
+  );
   removeIfExists(path.join(claudeDir, "skills", "opencode-delegate"), dryRun);
 
   if (updateClaudeMd) {
@@ -620,7 +646,7 @@ export function generatePortableConfigs(options) {
     path.join(outDir, "claude-code-plugin", ".claude-plugin", "plugin.json"),
     {
       name: "ai-delegator",
-      version: "2.8.0",
+      version: "2.9.0",
       description:
         "Delegate execution-heavy coding tasks via AI-Delegator MCP with Git Safety Gateway, model rotation, and compact summaries.",
     },
@@ -640,6 +666,28 @@ export function generatePortableConfigs(options) {
       "SKILL.md"
     ),
     templates.skillMd,
+    dryRun
+  );
+  writeFileEnsuringDir(
+    path.join(
+      outDir,
+      "claude-code-plugin",
+      "skills",
+      "ai-delegate-ui",
+      "SKILL.md"
+    ),
+    templates.skillUiMd,
+    dryRun
+  );
+  writeFileEnsuringDir(
+    path.join(
+      outDir,
+      "claude-code-plugin",
+      "skills",
+      "ai-critic",
+      "SKILL.md"
+    ),
+    templates.skillCriticMd,
     dryRun
   );
 

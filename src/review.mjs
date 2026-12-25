@@ -1191,3 +1191,76 @@ export function runAutoSyntaxCheck(cwd, files = []) {
 
   return alerts;
 }
+
+/**
+ * Verifies cited `file:line` (or file path) references in cross-check findings against disk
+ * so hallucinated files or out-of-range line numbers from worker models are immediately flagged.
+ */
+export function verifyFindingsEvidence(cwd, findings = []) {
+  const root = path.resolve(cwd);
+  const list = Array.isArray(findings) ? findings : [];
+  const lineCountCache = new Map();
+  let verifiedCount = 0;
+  let checkedCount = 0;
+
+  const getLineCount = (relPath) => {
+    const key = isWinCaseInsensitive() ? relPath.toLowerCase() : relPath;
+    if (lineCountCache.has(key)) return lineCountCache.get(key);
+    const full = path.isAbsolute(relPath) ? relPath : path.join(root, relPath);
+    let count = null;
+    try {
+      const st = fs.statSync(full);
+      if (st.isFile() && st.size < HOTSPOT_MAX_BYTES) {
+        const txt = fs.readFileSync(full, "utf8");
+        count = txt.length === 0 ? 0 : txt.split(/\r?\n/).length;
+      } else if (st.isFile()) {
+        count = Infinity;
+      }
+    } catch {
+      count = null;
+    }
+    lineCountCache.set(key, count);
+    return count;
+  };
+
+  const annotated = list.map((entry) => {
+    const lineText = String(entry?.line ?? "");
+    const refMatch = lineText.match(
+      /([A-Za-z0-9_@./\\-]+\.[A-Za-z][A-Za-z0-9]{0,7})(?::(\d+)|#L(\d+)|\s*\(line\s+(\d+)\)|\s+line\s+(\d+))?/i
+    );
+    const citedFile = refMatch ? refMatch[1].replace(/\\/g, "/").replace(/^\.\//, "") : entry?.file || null;
+    const citedLineRaw = refMatch
+      ? refMatch[2] || refMatch[3] || refMatch[4] || refMatch[5] || null
+      : null;
+    const citedLine = citedLineRaw ? Number(citedLineRaw) : null;
+
+    if (!citedFile) {
+      return {
+        ...entry,
+        evidence: { status: "no_file", file: null, line: null, totalLines: null },
+      };
+    }
+
+    checkedCount += 1;
+    const totalLines = getLineCount(citedFile);
+    if (totalLines === null) {
+      return {
+        ...entry,
+        evidence: { status: "unverified_file", file: citedFile, line: citedLine, totalLines: null },
+      };
+    }
+    if (citedLine !== null && (!Number.isInteger(citedLine) || citedLine < 1 || citedLine > totalLines)) {
+      return {
+        ...entry,
+        evidence: { status: "unverified_line", file: citedFile, line: citedLine, totalLines },
+      };
+    }
+    verifiedCount += 1;
+    return {
+      ...entry,
+      evidence: { status: "verified", file: citedFile, line: citedLine, totalLines },
+    };
+  });
+
+  return { findings: annotated, verifiedCount, checkedCount };
+}

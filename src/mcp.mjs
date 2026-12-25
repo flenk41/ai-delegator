@@ -11,7 +11,7 @@ import {
 
 const SERVER_INFO = {
   name: "ai-delegator",
-  version: "2.8.0",
+  version: "2.9.0",
 };
 
 const SUPPORTED_PROTOCOLS = new Set([
@@ -395,7 +395,7 @@ export async function handleJsonRpcMessage(msg, { notify = null } = {}) {
                   role: "user",
                   content: {
                     type: "text",
-                    text: `Run Independent Critic Mode on ${scope}: call delegate_task(read_only=true, cross_check=2, checklist=true, quality="high") asking two independent worker models to hunt security flaws, race conditions, logic edge cases, and subtle regressions. Inspect agreed findings and Recommended Strong-Model Spot-Check files directly before fixing.`,
+                    text: `Run Independent Critic Mode on ${scope}: call delegate_task(read_only=true, cross_check=2, checklist=true, quality="high") asking two independent worker models to hunt security flaws, race conditions, logic edge cases, and subtle regressions, citing exact path:line evidence for every finding. Inspect [verified] findings and Recommended Strong-Model Spot-Check files directly before fixing.`,
                   },
                 },
               ],

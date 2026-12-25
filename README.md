@@ -9,7 +9,7 @@
 
 <img width="875" height="565" alt="image" src="https://github.com/user-attachments/assets/d8ae0d3a-667a-443f-8b96-025fa84ed199" />
 
-# AI-Delegator v2.8.0 — Zero-Loss MCP Proxy + Top-Quality Engine + Anti-Miss Review + Git Safety Gateway
+# AI-Delegator v2.9.0 — Zero-Loss MCP Proxy + Headless Browser UI QA + Evidence-Verified Critic + Git Safety Gateway
 
 🇬🇧 **English** | 🇷🇺 **[Русский](README.ru.md)**
 

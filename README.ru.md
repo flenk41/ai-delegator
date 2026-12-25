@@ -1,4 +1,4 @@
-# AI-Delegator v2.8.0 — Zero-Loss MCP-прокси + Top-Quality Engine + Anti-Miss Review + Git Safety Gateway
+# AI-Delegator v2.9.0 — Zero-Loss MCP-прокси + Headless Browser UI QA + Верификация критика + Git Safety Gateway
 
 <p align="center">
   <img width="1024" height="1024" alt="752c609d-755d-49ab-a864-2f3a3fe356e9" src="https://github.com/user-attachments/assets/88d86679-19c2-4fa5-a32f-724c27ae193d" />
