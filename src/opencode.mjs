@@ -1283,7 +1283,7 @@ async function executeSingleAttempt(
       ? Number(runOpts.stallTimeoutSec)
       : process.env.AI_DELEGATOR_STALL_TIMEOUT_SEC !== undefined
         ? Number(process.env.AI_DELEGATOR_STALL_TIMEOUT_SEC)
-        : 45;
+        : 90;
   const stallTimeoutMs =
     Number.isFinite(rawStallSec) && rawStallSec > 0 && rawStallSec * 1000 < totalTimeoutMs
       ? rawStallSec * 1000
