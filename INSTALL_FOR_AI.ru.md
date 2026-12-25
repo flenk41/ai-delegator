@@ -9,7 +9,7 @@
 ## Для пользователя: просто скопируй и отправь своему ИИ
 
 > **Установка:**
-> «Установи плагин AI-Delegator из репозитория `<ВСТАВЬ_ССЫЛКУ_НА_GITHUB>`, следуя инструкции в `INSTALL_FOR_AI.ru.md`.»
+> «Установи плагин AI-Delegator из репозитория `https://github.com/flenk41/ai-delegator`, следуя инструкции в `INSTALL_FOR_AI.ru.md`.»
 
 > **Обновление (когда ИИ сообщил об `UPDATE_AVAILABLE`):**
 > «Обнови плагин AI-Delegator до последней версии с GitHub по инструкции из `INSTALL_FOR_AI.ru.md`.»
@@ -31,11 +31,11 @@ node -v
 
 - **macOS / Linux:**
   ```bash
-  git clone <GITHUB_REPO_URL> "$HOME/.ai-delegator"
+  git clone https://github.com/flenk41/ai-delegator.git "$HOME/.ai-delegator"
   ```
 - **Windows (PowerShell):**
   ```powershell
-  git clone <GITHUB_REPO_URL> "$env:USERPROFILE\.ai-delegator"
+  git clone https://github.com/flenk41/ai-delegator.git "$env:USERPROFILE\.ai-delegator"
   ```
 
 *(Если директория уже существует и это git-репозиторий AI-Delegator, перейди сразу к разделу «Обновление» ниже.)*
@@ -50,6 +50,8 @@ node "$HOME/.ai-delegator/bin/install.mjs" --target all
 
 Полезные флаги установщика (используй, если пользователь попросил конкретную настройку):
 - `--target <list>` — выбрать нужные клиенты: `antigravity`, `cursor`, `claude-code`, `claude-desktop`, `opencode-permissions`, `portable`, `all` (по умолчанию `all`).
+- `--preset <free|budget-pro|local>` — готовый пресет воркеров (`budget-pro` для быстрых недорогих API-моделей, `local` для 100% локальных Ollama/LM Studio, `free` для бесплатного пула по умолчанию).
+- `--wrap-mcp <all|server1,server2>` / `--unwrap-mcp <all|server1>` — обернуть (или развернуть обратно) тяжёлые внешние stdio MCP-серверы (Blender, БД, GitHub) через Zero-Loss токен-прокси (−70–85% контекста).
 - `--privacy <free|private|local>` — профиль приватности (`local` ограничивает пул только Ollama/LM Studio и отключает проверку обновлений).
 - `--rotation-strategy <priority|round-robin>` — стратегия ротации моделей.
 - `--opencode-bin <path>` — явный путь к бинарнику `opencode` / `opencode-cli`.

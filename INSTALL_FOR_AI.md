@@ -9,7 +9,7 @@ This guide is designed for **AI coding agents** (Antigravity, Cursor, Windsurf, 
 ## For Users: Copy & Paste to Your AI
 
 > **Install:**
-> *"Install the AI-Delegator plugin from `<GITHUB_REPO_URL>` following the instructions in `INSTALL_FOR_AI.md`."*
+> *"Install the AI-Delegator plugin from `https://github.com/flenk41/ai-delegator` following the instructions in `INSTALL_FOR_AI.md`."*
 
 > **Update (when your AI reports `UPDATE_AVAILABLE`):**
 > *"Update the AI-Delegator plugin to the latest GitHub version following `INSTALL_FOR_AI.md`."*
@@ -31,11 +31,11 @@ node -v
 
 - **macOS / Linux:**
   ```bash
-  git clone <GITHUB_REPO_URL> "$HOME/.ai-delegator"
+  git clone https://github.com/flenk41/ai-delegator.git "$HOME/.ai-delegator"
   ```
 - **Windows (PowerShell):**
   ```powershell
-  git clone <GITHUB_REPO_URL> "$env:USERPROFILE\.ai-delegator"
+  git clone https://github.com/flenk41/ai-delegator.git "$env:USERPROFILE\.ai-delegator"
   ```
 
 *(If the directory already exists and is an AI-Delegator git clone, skip to the Update section below.)*
@@ -50,6 +50,8 @@ node "$HOME/.ai-delegator/bin/install.mjs" --target all
 
 Useful installer flags (use when requested by the user):
 - `--target <list>` — choose specific targets: `antigravity`, `cursor`, `claude-code`, `claude-desktop`, `opencode-permissions`, `portable`, `all` (default: `all`).
+- `--preset <free|budget-pro|local>` — apply a ready-made worker preset (`budget-pro` for fast low-cost API models, `local` for offline Ollama/LM Studio, `free` for default free-tier pool).
+- `--wrap-mcp <all|server1,server2>` / `--unwrap-mcp <all|server1>` — wrap or restore heavy external stdio MCP servers (Blender, Postgres, GitHub, etc.) with the Zero-Loss token proxy (−70–85% context).
 - `--privacy <free|private|local>` — privacy profile (`local` restricts to Ollama/LM Studio and disables update checks).
 - `--rotation-strategy <priority|round-robin>` — model rotation strategy.
 - `--opencode-bin <path>` — explicit path to `opencode` / `opencode-cli`.
