@@ -9,7 +9,7 @@
 
 <img width="875" height="565" alt="image" src="https://github.com/user-attachments/assets/d8ae0d3a-667a-443f-8b96-025fa84ed199" />
 
-# AI-Delegator v2.6.2 — Anti-Miss Review + Token Optimizer + Stall Watchdog + Universal MCP Proxy
+# AI-Delegator v2.7.0 — Quality Parity Engine + Anti-Miss Review + Token Optimizer + MCP Proxy
 
 🇬🇧 **English** | 🇷🇺 **[Русский](README.ru.md)**
 
@@ -70,7 +70,11 @@ After installation, restart your MCP client (in Antigravity, enable **AI-Delegat
   - Fail-closed `allowed_paths`, `read_only`, `worktree`, high-risk path alerts (`auth`, `billing`, `checkout`, `migrations`, `.env`, `package.json`, workflows), `large_deletions`, `GIT_HEAD_MOVED`, and cross-process write locking.
 - **Automatic Model Rotation & Stall Watchdog (`src/rotation.mjs`, `src/opencode.mjs`):**
   - Cross-client cooldown persistence (`priority` or `round-robin`), automatic failover on `429`/quota limits without false positives from prose text.
-  - **45s Zero-Output Stall Watchdog + Timeout Failover (`v2.6.2`):** if a remote free model hangs silently for 45s (`AI_DELEGATOR_STALL_TIMEOUT_SEC`, `0` to disable) and made **0 file edits**, AI-Delegator aborts early, puts the frozen model on short cooldown (`4m` with backoff, `AI_DELEGATOR_TIMEOUT_COOLDOWN_SEC`), and immediately fails over to the next healthy model within the same `delegate_task` call. Never rotates mid-edit if files were already modified.
+  - **Quality Parity Engine v2.7 (`src/rotation.mjs`, `src/review.mjs`, `src/opencode.mjs`):**
+    - **Model Quality Tiers (`quality: "auto" | "high"`):** strong coding models (`deepseek`, `mimo`, `big-pickle`, `nemotron-3.5-super`) always rank strictly above lite/lightning models. Pass `quality: "high"` on visual UI or complex architectural tasks to forbid lite-model fallbacks (`QUALITY_NO_ELIGIBLE_MODELS`), or let `"auto"` emit `QUALITY [WARN]` whenever a lite fallback runs.
+    - **Zero-Dependency UI/Frontend Quality Gate (`detectUiQualityAlerts`):** automatically checks changed `.css`/`.html`/`.js`/`.jsx`/`.tsx` files for **WCAG 2.1 contrast failures (`< 3.0:1`)** (including inherited `body` text on dark containers), undefined CSS custom properties, unescaped `innerHTML` XSS interpolations, raw enum status text on buttons, and missing local assets — with automatic internal repair via `auto_fix_retries`.
+    - **Hybrid Split Policy (`AGENTS.md` / `SKILL.md`):** delegates deterministic backend/API/tests/audits (`$0`) while keeping creative visual design/CSS on the strong model or bounded by an explicit Design Token Contract.
+  - **45s Zero-Output Stall Watchdog + Timeout Failover:** if a remote free model hangs silently for 45s (`AI_DELEGATOR_STALL_TIMEOUT_SEC`, `0` to disable) and made **0 file edits**, AI-Delegator aborts early, puts the frozen model on short cooldown (`4m` with backoff, `AI_DELEGATOR_TIMEOUT_COOLDOWN_SEC`), and immediately fails over to the next healthy model within the same `delegate_task` call. Never rotates mid-edit if files were already modified.
 - **Privacy & Runtime OpenCode Hardening (`src/privacy.mjs`, `src/opencode.mjs`):**
   - Strictly monotonic, fail-closed privacy (`local > private > free`) with monorepo root `.ai-delegator.json` inheritance.
   - Auto-injects `OPENCODE_CONFIG_CONTENT` on every run and merges safe deny rules into `~/.config/opencode/opencode.json` (denies reading `.env`/keys/`credentials.json`, denies `git push`/`git reset --hard`/`rm -rf /`, and denies `edit`/`write`/`patch` during `read_only: true`).

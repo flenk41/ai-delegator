@@ -8,15 +8,32 @@ const MAX_COOLDOWN_SEC = 6 * 3600;
 const FREE_MODEL_PREFERENCE = [
   "deepseek",
   "mimo",
-  "nemotron-3.5-super",
-  "nemotron",
   "big-pickle",
+  "nemotron-3.5-super",
+  "qwen",
+  "glm",
   "subq",
   "hy4",
   "flint",
   "iceman",
   "muse",
+  "nemotron",
 ];
+
+const LITE_MODEL_RE =
+  /(?:^|[/_.-])(?:lightning|flash-lite|mini|nano|tiny|haiku|small)(?:$|[/_.-])/i;
+
+export function classifyModelTier(model) {
+  const s = String(model || "").trim();
+  if (!s) return "strong";
+  return LITE_MODEL_RE.test(s) ? "lite" : "strong";
+}
+
+export function filterModelsByQuality(pool, quality = "auto") {
+  const list = Array.isArray(pool) ? pool : [];
+  if (String(quality || "auto").toLowerCase() !== "high") return list;
+  return list.filter((m) => classifyModelTier(m) !== "lite");
+}
 
 let memoryState = {
   cursor: 0,
@@ -140,10 +157,11 @@ export function dedupeModels(list) {
 export function rankFreeModels(models) {
   const scoreOf = (m) => {
     const lower = m.toLowerCase();
+    const litePenalty = classifyModelTier(lower) === "lite" ? 100 : 0;
     for (let i = 0; i < FREE_MODEL_PREFERENCE.length; i += 1) {
-      if (lower.includes(FREE_MODEL_PREFERENCE[i])) return i;
+      if (lower.includes(FREE_MODEL_PREFERENCE[i])) return litePenalty + i;
     }
-    return FREE_MODEL_PREFERENCE.length + 1;
+    return litePenalty + FREE_MODEL_PREFERENCE.length + 1;
   };
   return [...models].sort((a, b) => {
     const diff = scoreOf(a) - scoreOf(b);

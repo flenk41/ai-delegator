@@ -181,14 +181,14 @@ test("v2.6.2 stall watchdog aborts silent processes early and resets on stdout a
   assert.equal(stalledRes.stalled, true);
   assert.ok(stalledRes.durationMs < 3500, `expected quick stall abort, got ${stalledRes.durationMs}ms`);
 
-  // 2) Active child emitting stdout every 80ms for 400ms must NOT trigger a 250ms stall timeout
+  // 2) Active child emitting stdout every 200ms for 1000ms must NOT trigger a 650ms stall timeout
   const activeRes = await spawnCapture(
     process.execPath,
     [
       "-e",
-      "let n=0; const id=setInterval(()=>{ console.log('tick '+n); if(++n>=5){ clearInterval(id); } }, 80);",
+      "console.log('start'); let n=0; const id=setInterval(()=>{ console.log('tick '+n); if(++n>=5){ clearInterval(id); } }, 200);",
     ],
-    { timeoutMs: 5000, stallTimeoutMs: 250 }
+    { timeoutMs: 8000, stallTimeoutMs: 650 }
   );
   assert.equal(activeRes.code, 0);
   assert.equal(activeRes.timedOut, false);

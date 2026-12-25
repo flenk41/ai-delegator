@@ -23,6 +23,8 @@ import {
 } from "./privacy.mjs";
 import {
   buildModelPool,
+  classifyModelTier,
+  filterModelsByQuality,
   formatDurationShort,
   getCandidateQueue,
   getRotationStatePath,
@@ -49,6 +51,7 @@ import {
   DEFAULT_CHECKLIST_CATEGORIES,
   DEFAULT_COMPACT_MAX_CHARS,
   detectReviewHotspots,
+  detectUiQualityAlerts,
   hasSignificantNonEnglishText,
   listSourceFiles,
   mergeFindings,
@@ -1614,6 +1617,7 @@ export async function runDelegatedTask(options) {
     workerLang = null,
     mcpServers = undefined,
     autoFixRetries = 1,
+    quality = null,
     excludeModels = [],
   } = options;
 
@@ -1788,6 +1792,13 @@ export async function runDelegatedTask(options) {
   });
 
   let pool = filterModelsByPrivacy(rawPool, privacyProfile);
+  const effectiveQuality = String(
+    quality || process.env.AI_DELEGATOR_MIN_QUALITY || "auto"
+  ).toLowerCase() === "high"
+    ? "high"
+    : "auto";
+  const poolBeforeQuality = pool.length;
+  pool = filterModelsByQuality(pool, effectiveQuality);
   const excludeSet = new Set(
     (Array.isArray(excludeModels) ? excludeModels : [])
       .map((m) => String(m || "").trim())
@@ -1795,6 +1806,17 @@ export async function runDelegatedTask(options) {
   );
   if (excludeSet.size > 0) {
     pool = pool.filter((m) => !excludeSet.has(m));
+  }
+
+  if (effectiveQuality === "high" && poolBeforeQuality > 0 && pool.length === 0) {
+    return {
+      isError: true,
+      text: [
+        `## AI-Delegator Result (QUALITY_NO_ELIGIBLE_MODELS)`,
+        `Quality floor \`quality: "high"\` excluded all lite/lightning models (${poolBeforeQuality} checked) to prevent low-quality UI or architectural output.`,
+        `Next steps: handle this task directly on the strong orchestrator model, configure a strong worker model, or retry with \`quality: "auto"\`.`,
+      ].join("\n"),
+    };
   }
 
   if (privacyProfile !== "free" && pool.length === 0) {
@@ -2364,6 +2386,122 @@ export async function runDelegatedTask(options) {
       }
     }
 
+    // D) QUALITY PARITY GATE: detect lite-model fallback + deterministic WCAG/XSS/asset UI defects
+    const qualityAlerts = [];
+    if (finalModel && classifyModelTier(finalModel) === "lite") {
+      qualityAlerts.push(
+        `QUALITY [WARN]: Executed on lite/fast fallback model \`${finalModel}\` — strong-model review/polish recommended (pass \`quality: "high"\` to forbid lite fallbacks)`
+      );
+    }
+
+    let uiAlerts = [];
+    if (!readOnly && Array.isArray(gateEval?.delta?.allChanged) && gateEval.delta.allChanged.length > 0) {
+      try {
+        uiAlerts = detectUiQualityAlerts(inspectCwd, gateEval.delta.allChanged);
+      } catch {
+        uiAlerts = [];
+      }
+    }
+
+    // Internal UI auto-fix retry when HIGH-severity WCAG contrast / XSS / missing-asset bugs are detected
+    const highUiAlerts = uiAlerts.filter((a) => a.severity === "high");
+    if (
+      highUiAlerts.length > 0 &&
+      !readOnly &&
+      !autoRollbackOnFail &&
+      !finalAttempt.execResult.timedOut &&
+      finalAttempt.parsed.sessionId &&
+      retriesDone < safeAutoFixRetries &&
+      remainingBudgetSec >= 20
+    ) {
+      retriesDone += 1;
+      const uiFixMsg = [
+        effectiveWorkerLang === "en" ? buildEnglishWorkerDirective() : "",
+        `[AUTO-FIX UI QUALITY GATE ${retriesDone}/${safeAutoFixRetries}] Fix these deterministic UI/WCAG/security defects in the changed frontend files without breaking tests:`,
+        ...uiAlerts.slice(0, 8).map((a) => `- [${a.severity.toUpperCase()}] ${a.message}`),
+      ]
+        .filter(Boolean)
+        .join("\n");
+      const uiRetryAttempt = await executor(
+        resolved.path,
+        {
+          message: uiFixMsg,
+          sessionId: finalAttempt.parsed.sessionId,
+          fork: false,
+          model: finalModel,
+          agent,
+          files: [],
+          title,
+          worktree: undefined,
+          archived,
+          autoApprove,
+          standalone,
+          privacyProfile,
+          readOnly: false,
+          mcpConfig: resolvedMcp.mcpConfig,
+        },
+        inspectCwd,
+        Math.max(20, Math.floor(remainingBudgetSec)),
+        onProgress
+      );
+      remainingBudgetSec -= (uiRetryAttempt.execResult.durationMs || 0) / 1000;
+      const prevTokens = finalAttempt.parsed.tokens || {};
+      const nextTokens = uiRetryAttempt.parsed.tokens || {};
+      finalAttempt = {
+        ...uiRetryAttempt,
+        execResult: {
+          ...uiRetryAttempt.execResult,
+          durationMs:
+            Number(finalAttempt.execResult.durationMs || 0) +
+            Number(uiRetryAttempt.execResult.durationMs || 0),
+        },
+        parsed: {
+          ...uiRetryAttempt.parsed,
+          sessionId: uiRetryAttempt.parsed.sessionId || finalAttempt.parsed.sessionId,
+          tokens: {
+            input: Number(prevTokens.input || 0) + Number(nextTokens.input || 0),
+            output: Number(prevTokens.output || 0) + Number(nextTokens.output || 0),
+            reasoning: Number(prevTokens.reasoning || 0) + Number(nextTokens.reasoning || 0),
+            cacheRead: Number(prevTokens.cacheRead || 0) + Number(nextTokens.cacheRead || 0),
+            cacheWrite: Number(prevTokens.cacheWrite || 0) + Number(nextTokens.cacheWrite || 0),
+          },
+          totalCost:
+            Number(finalAttempt.parsed.totalCost || 0) +
+            Number(uiRetryAttempt.parsed.totalCost || 0),
+        },
+      };
+      if (preGate) {
+        gateEval = {
+          ...(await evaluatePostRunGate(preGate, {
+            readOnly,
+            allowedPaths: effectiveAllowedPaths,
+          })),
+          hasSnapshot: preGate.mode === "snapshot",
+        };
+      }
+      if (effectiveVerifyCmd) {
+        verifyResult = await runVerifyCommand(effectiveVerifyCmd, inspectCwd);
+      }
+      try {
+        uiAlerts = detectUiQualityAlerts(inspectCwd, gateEval?.delta?.allChanged || []);
+      } catch {
+        uiAlerts = [];
+      }
+      if (uiAlerts.filter((a) => a.severity === "high").length === 0) {
+        autoFixSavedTurns += 1;
+        autoFixNote = autoFixNote
+          ? `${autoFixNote}; UI gate PASS`
+          : `${retriesDone}/${safeAutoFixRetries} (UI gate PASS — fixed WCAG/XSS defects automatically)`;
+      }
+    }
+
+    const uiAlertLines = uiAlerts.slice(0, 6).map(
+      (a) => `UI [${a.severity.toUpperCase()}]: ${a.message}`
+    );
+    if (uiAlerts.length > 6) {
+      uiAlertLines.push(`UI [INFO]: +${uiAlerts.length - 6} more frontend quality alerts`);
+    }
+
     const formatted = formatCompactReport({
       parsed: finalAttempt.parsed,
       execResult: finalAttempt.execResult,
@@ -2387,7 +2525,7 @@ export async function runDelegatedTask(options) {
       workerMcpNames: resolvedMcp.activeNames,
       inlineRiskDiff,
       autoFixNote,
-      extraAlerts: coverageAlerts,
+      extraAlerts: [...coverageAlerts, ...qualityAlerts, ...uiAlertLines],
     });
 
     // Record lightweight persistent telemetry in <stateDir>/stats.json

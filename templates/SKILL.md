@@ -20,11 +20,13 @@ Call `delegate_task`:
 - **`read_only: true`** for codebase audits; **`allowed_paths`** to restrict edit scope; **`worktree: true`** for isolated experimental branches; **`auto_rollback_on_fail: true`** to auto-revert failed/timed-out edits.
 - **`include_diff`**: keep `"stat"` (default) to save tokens.
 - **`timeout_sec`**: defaults to `150` (safely inside 180s MCP client timeouts). Split massive tasks into focused chunks so workers finish cleanly without tripping client timeouts or holding write locks.
+- **`quality`**: `"auto"` (default, warns on lite-model fallback) or `"high"` (blocks lite/lightning models so weak models never touch creative UI or complex architecture).
+- **Quality Parity for Greenfield UI**: for brand-new web apps/dashboards, prefer a **Hybrid Split** (delegate `src/` backend, REST API, and `test/` test suite via `delegate_task`, while the strong orchestrator authors or polishes the visual CSS/layout) — or pass an explicit `:root` Design Token Contract + localized label map with `quality: "high"` and fix any `UI [HIGH]` WCAG/XSS alerts.
 - **`checklist: true`** (or a string[] of custom categories) to request a `COVERAGE:` block and emit `COVERAGE GAP` alerts for unread files/unreported categories.
 - **`cross_check: 2`** (valid only with `read_only: true`) to run the same audit on distinct models and merge findings; pair with `checklist: true` for important audits (e.g. `cross_check: 2, checklist: true`).
 
 ## Step 3: Review & Iterate Economically
-1. Inspect **Git Gateway Alerts** (sensitive files, deletions, scope violations, `GIT_HEAD_MOVED`, `COVERAGE GAP`) and **Independent Verification**.
+1. Inspect **Git Gateway Alerts** (sensitive files, deletions, scope violations, `GIT_HEAD_MOVED`, `COVERAGE GAP`, `QUALITY [WARN]`, `UI [HIGH]`) and **Independent Verification**.
 2. On the **Recommended Strong-Model Spot-Check** list or any **COVERAGE GAP**, the orchestrator reviews the listed files directly (`delegate_diff` for changed ones) before accepting worker output.
 3. Full worker summaries are always saved; use `delegate_report(report_id=..., offset=..., max_chars=..., grep=...)` instead of re-running the worker when you need untruncated detail.
 4. Call `delegate_diff(cwd, paths=[...], mode="patch")` only on critical/flagged files.

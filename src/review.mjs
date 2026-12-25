@@ -558,3 +558,346 @@ export function mergeFindings(runs = []) {
   merged.sort((a, b) => b.support - a.support);
   return merged;
 }
+
+// ============================================================================
+// v2.7 UI / Frontend Static Quality Gate (zero-dep WCAG 2.1 contrast + XSS + assets)
+// ============================================================================
+
+const NAMED_COLORS = {
+  white: [255, 255, 255],
+  black: [0, 0, 0],
+  red: [255, 0, 0],
+  green: [0, 128, 0],
+  blue: [0, 0, 255],
+  gray: [128, 128, 128],
+  grey: [128, 128, 128],
+  silver: [192, 192, 192],
+  navy: [0, 0, 128],
+  teal: [0, 128, 128],
+  yellow: [255, 255, 0],
+};
+
+export function parseCssColor(raw) {
+  const s = String(raw ?? "").trim().toLowerCase();
+  if (!s || s === "none" || s === "transparent" || s === "inherit" || s === "currentcolor") {
+    return null;
+  }
+  if (/gradient\s*\(|url\s*\(/i.test(s)) return null;
+  if (NAMED_COLORS[s]) return NAMED_COLORS[s];
+
+  const hex = s.match(/^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i);
+  if (hex) {
+    const h = hex[1];
+    if (h.length === 3) {
+      return [parseInt(h[0] + h[0], 16), parseInt(h[1] + h[1], 16), parseInt(h[2] + h[2], 16)];
+    }
+    if (h.length === 8) {
+      const a = parseInt(h.slice(6, 8), 16) / 255;
+      if (a < 0.85) return null;
+    }
+    return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+  }
+
+  const rgb = s.match(/^rgba?\(\s*(\d+(?:\.\d+)?)\s*[,\s]\s*(\d+(?:\.\d+)?)\s*[,\s]\s*(\d+(?:\.\d+)?)(?:\s*[,/]\s*(\d+(?:\.\d+)?%?))?\s*\)$/);
+  if (rgb) {
+    if (rgb[4] !== undefined) {
+      const a = rgb[4].endsWith("%") ? parseFloat(rgb[4]) / 100 : parseFloat(rgb[4]);
+      if (Number.isFinite(a) && a < 0.85) return null;
+    }
+    return [
+      Math.max(0, Math.min(255, Math.round(Number(rgb[1])))),
+      Math.max(0, Math.min(255, Math.round(Number(rgb[2])))),
+      Math.max(0, Math.min(255, Math.round(Number(rgb[3])))),
+    ];
+  }
+  return null;
+}
+
+function rgbToHex([r, g, b]) {
+  return "#" + [r, g, b].map((v) => v.toString(16).padStart(2, "0")).join("");
+}
+
+export function wcagContrastRatio(rgbA, rgbB) {
+  const lum = ([r, g, b]) => {
+    const lin = [r, g, b].map((c) => {
+      const s = c / 255;
+      return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+    });
+    return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+  };
+  const l1 = lum(rgbA);
+  const l2 = lum(rgbB);
+  const hi = Math.max(l1, l2);
+  const lo = Math.min(l1, l2);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+function extractCssBlocks(css) {
+  const clean = String(css ?? "").replace(/\/\*[\s\S]*?\*\//g, "");
+  const blocks = [];
+  let i = 0;
+  const n = clean.length;
+  while (i < n) {
+    const open = clean.indexOf("{", i);
+    if (open === -1) break;
+    const selector = clean.slice(i, open).trim();
+    // Skip nested at-rules (@media, @keyframes, @supports) by stepping inside or past them
+    if (/^@(?:keyframes|-webkit-keyframes)/i.test(selector)) {
+      let depth = 1;
+      let j = open + 1;
+      while (j < n && depth > 0) {
+        if (clean[j] === "{") depth += 1;
+        else if (clean[j] === "}") depth -= 1;
+        j += 1;
+      }
+      i = j;
+      continue;
+    }
+    if (/^@(?:media|supports|layer)/i.test(selector)) {
+      i = open + 1;
+      continue;
+    }
+    const close = clean.indexOf("}", open + 1);
+    if (close === -1) break;
+    const body = clean.slice(open + 1, close);
+    const decls = {};
+    for (const part of body.split(";")) {
+      const colon = part.indexOf(":");
+      if (colon === -1) continue;
+      const prop = part.slice(0, colon).trim().toLowerCase();
+      const val = part.slice(colon + 1).replace(/!important/gi, "").trim();
+      if (prop && val) decls[prop] = val;
+    }
+    if (selector && !selector.startsWith("}")) {
+      blocks.push({ selector: selector.replace(/\s+/g, " "), decls });
+    }
+    i = close + 1;
+  }
+  return blocks;
+}
+
+function resolveCssValue(val, varMap, depth = 0) {
+  if (!val || depth > 4) return val;
+  const m = String(val).trim().match(/^var\(\s*(--[A-Za-z0-9_-]+)(?:\s*,\s*([^)]+))?\s*\)$/);
+  if (!m) return val;
+  const target = varMap[m[1]];
+  if (target !== undefined) return resolveCssValue(target, varMap, depth + 1);
+  if (m[2] !== undefined) return resolveCssValue(m[2].trim(), varMap, depth + 1);
+  return val;
+}
+
+function extractBackgroundColorToken(rawBg, varMap) {
+  const s = String(rawBg ?? "").trim();
+  if (!s || /gradient\s*\(|url\s*\(/i.test(s)) return null;
+  const resolvedWhole = resolveCssValue(s, varMap);
+  const direct = parseCssColor(resolvedWhole);
+  if (direct) return direct;
+  // Shorthand `background: #fff no-repeat` or `background: var(--card) ...`
+  const firstTok = s.split(/\s+/)[0];
+  return parseCssColor(resolveCssValue(firstTok, varMap));
+}
+
+function scanCssQuality(rel, content) {
+  const alerts = [];
+  const blocks = extractCssBlocks(content);
+  const rootVars = {};
+  const darkVars = {};
+  const allDeclaredVars = new Set();
+
+  for (const b of blocks) {
+    for (const [k, v] of Object.entries(b.decls)) {
+      if (!k.startsWith("--")) continue;
+      allDeclaredVars.add(k);
+      if (/:root\b/i.test(b.selector) && !/data-theme|dark/i.test(b.selector)) {
+        rootVars[k] = v;
+      } else if (/data-theme\s*=\s*['"]?dark|\.dark\b/i.test(b.selector)) {
+        darkVars[k] = v;
+      } else if (rootVars[k] === undefined) {
+        rootVars[k] = v;
+      }
+    }
+  }
+
+  // Determine default body text color in :root theme
+  let bodyColor = null;
+  for (const b of blocks) {
+    if (/^(?:html\s*,\s*)?body$/i.test(b.selector) && b.decls.color) {
+      bodyColor = parseCssColor(resolveCssValue(b.decls.color, rootVars));
+    }
+  }
+
+  const seenAlerts = new Set();
+  const pushAlert = (severity, kind, message) => {
+    const key = `${kind}:${message}`;
+    if (seenAlerts.has(key)) return;
+    seenAlerts.add(key);
+    alerts.push({ severity, kind, file: rel, message });
+  };
+
+  // Check undefined CSS vars (without fallback)
+  const varUseRe = /var\(\s*(--[A-Za-z0-9_-]+)\s*\)/g;
+  let vm;
+  while ((vm = varUseRe.exec(content)) !== null) {
+    const name = vm[1];
+    if (!allDeclaredVars.has(name)) {
+      pushAlert("medium", "css_undef_var", `Undefined CSS variable var(${name}) in ${rel}`);
+    }
+  }
+
+  // Check WCAG contrast in default (:root) theme
+  const decorativeRe = /(?:progress|bar|dot|divider|line|track|thumb|skeleton|spinner|swatch|indicator|avatar|logo|icon-bg|pill-dot)/i;
+  const containerRe = /(?:card|panel|box|column|board|controls|form|create|modal|sidebar|header|footer|nav|section|input|select|textarea|table|banner|hero|tile)/i;
+
+  for (const b of blocks) {
+    if (/:hover|:focus|:active|::before|::after|data-theme|\.dark\b/i.test(b.selector)) continue;
+    const rawBg = b.decls["background-color"] ?? b.decls.background;
+    if (!rawBg) continue;
+    const bgRgb = extractBackgroundColorToken(rawBg, rootVars);
+    if (!bgRgb) continue;
+
+    // Skip thin decorative bars (e.g. height: 8px progress tracks)
+    const hMatch = String(b.decls.height || "").match(/^(\d+(?:\.\d+)?)px$/);
+    if (hMatch && Number(hMatch[1]) <= 14) continue;
+
+    if (b.decls.color) {
+      const fgRgb = parseCssColor(resolveCssValue(b.decls.color, rootVars));
+      if (fgRgb) {
+        const ratio = wcagContrastRatio(bgRgb, fgRgb);
+        if (ratio < 3.0) {
+          pushAlert(
+            "high",
+            "css_contrast",
+            `Low WCAG contrast (${ratio.toFixed(2)}:1 < 3.0) in ${rel} (\`${b.selector}\`: ${rgbToHex(fgRgb)} on ${rgbToHex(bgRgb)})`
+          );
+        }
+      }
+    } else if (
+      bodyColor &&
+      !decorativeRe.test(b.selector) &&
+      containerRe.test(b.selector) &&
+      !/^(?:html|body|\*)$/i.test(b.selector)
+    ) {
+      const ratio = wcagContrastRatio(bgRgb, bodyColor);
+      if (ratio < 3.0) {
+        pushAlert(
+          "high",
+          "css_inherited_contrast",
+          `Inherited text contrast failure (${ratio.toFixed(2)}:1 < 3.0) in ${rel} (\`${b.selector}\`: body ${rgbToHex(bodyColor)} on ${rgbToHex(bgRgb)} with no \`color\` override)`
+        );
+      }
+    }
+  }
+
+  return alerts;
+}
+
+function scanFrontendJsQuality(rel, content) {
+  const alerts = [];
+  // Skip test files
+  if (/(?:^|\/)(?:test|tests|__tests__)\/|\.test\.|\.spec\./i.test(rel)) return alerts;
+
+  // 1) Unescaped user-facing field interpolated inside innerHTML template literal
+  const innerHtmlRe = /\.innerHTML\s*\+?=\s*`([\s\S]*?)`/g;
+  const userFieldRe = /\$\{\s*[A-Za-z_$][\w$]*\.(?:title|name|description|desc|text|comment|assignee|message|body|note|email|phone|address|author|label)\s*\}/g;
+  let im;
+  const seenXss = new Set();
+  while ((im = innerHtmlRe.exec(content)) !== null) {
+    const tpl = im[1];
+    if (!/<[a-z]/i.test(tpl)) continue;
+    let fm;
+    while ((fm = userFieldRe.exec(tpl)) !== null) {
+      const expr = fm[0];
+      if (!seenXss.has(expr)) {
+        seenXss.add(expr);
+        alerts.push({
+          severity: "high",
+          kind: "ui_xss",
+          file: rel,
+          message: `Potential unescaped \`innerHTML\` interpolation \`${expr}\` in ${rel} (wrap with escapeHtml/textContent)`,
+        });
+      }
+    }
+  }
+
+  // 2) Raw enum `.status` rendered directly as button text
+  if (/<button\b[^>]*>\s*\$\{[^}]*\.status\}\s*<\/button>/i.test(content)) {
+    alerts.push({
+      severity: "medium",
+      kind: "ui_raw_enum",
+      file: rel,
+      message: `Raw enum \`.status\` rendered directly inside <button> text in ${rel} (map status codes to localized user-facing labels)`,
+    });
+  }
+
+  return alerts;
+}
+
+function scanHtmlQuality(cwd, rel, content) {
+  const alerts = [];
+  const htmlDir = path.dirname(path.join(cwd, rel));
+  const assetRe = /<(?:link\b[^>]*\bhref|script\b[^>]*\bsrc)=["']([^"']+)["']/gi;
+  let m;
+  while ((m = assetRe.exec(content)) !== null) {
+    const ref = m[1].trim();
+    if (!ref || /^(?:https?:|\/\/|data:|mailto:|#)/i.test(ref)) continue;
+    const cleanRef = ref.split(/[?#]/)[0];
+    if (!/\.(?:css|m?js)$/i.test(cleanRef)) continue;
+    const relNoLead = cleanRef.replace(/^\/+/, "");
+    const candidateA = path.join(htmlDir, relNoLead);
+    const candidateB = path.join(cwd, relNoLead);
+    if (!fs.existsSync(candidateA) && !fs.existsSync(candidateB)) {
+      alerts.push({
+        severity: "high",
+        kind: "ui_missing_asset",
+        file: rel,
+        message: `Missing local asset \`${ref}\` referenced in ${rel}`,
+      });
+    }
+  }
+  return alerts;
+}
+
+/**
+ * Deterministic zero-dependency UI/Frontend quality gate for changed web files:
+ * catches WCAG 2.1 contrast failures (<3.0:1), undefined CSS custom properties,
+ * unescaped innerHTML XSS interpolations, raw enum button text, and broken local assets.
+ */
+export function detectUiQualityAlerts(cwd, files = []) {
+  const root = path.resolve(cwd);
+  const list = Array.isArray(files) ? files : [];
+  const alerts = [];
+  const seenFiles = new Set();
+
+  for (const raw of list) {
+    if (typeof raw !== "string" || !raw.trim()) continue;
+    const rel = toPosix(raw.trim()).replace(/^\.\//, "");
+    const key = isWinCaseInsensitive() ? rel.toLowerCase() : rel;
+    if (seenFiles.has(key)) continue;
+    seenFiles.add(key);
+
+    const ext = path.extname(rel).toLowerCase();
+    if (![".css", ".html", ".htm", ".js", ".mjs", ".jsx", ".tsx"].includes(ext)) continue;
+
+    const fullPath = path.isAbsolute(raw.trim()) ? raw.trim() : path.join(root, raw.trim());
+    let stat;
+    try {
+      stat = fs.statSync(fullPath);
+    } catch {
+      continue;
+    }
+    if (!stat.isFile() || stat.size >= HOTSPOT_MAX_BYTES) continue;
+    let content;
+    try {
+      content = fs.readFileSync(fullPath, "utf8");
+    } catch {
+      continue;
+    }
+    if (content.includes("\u0000")) continue;
+
+    if (ext === ".css") alerts.push(...scanCssQuality(rel, content));
+    else if (ext === ".html" || ext === ".htm") alerts.push(...scanHtmlQuality(root, rel, content));
+    else alerts.push(...scanFrontendJsQuality(rel, content));
+  }
+
+  return alerts;
+}

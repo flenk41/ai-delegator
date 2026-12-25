@@ -11,7 +11,7 @@ import {
 
 const SERVER_INFO = {
   name: "ai-delegator",
-  version: "2.6.2",
+  version: "2.7.0",
 };
 
 const SUPPORTED_PROTOCOLS = new Set([
@@ -61,7 +61,8 @@ export const TOOLS = [
         cross_check: { type: "integer", minimum: 1, maximum: 3, description: "2-3 models (read_only=true)." },
         worker_lang: { type: "string", enum: ["en", "auto"], default: "en", description: "'en'=terse EN; 'auto'=off." },
         mcp_servers: { type: "array", items: { type: "string" }, description: "Trusted MCP names for worker." },
-        auto_fix_retries: { type: "integer", minimum: 0, maximum: 2, default: 1, description: "Auto-retry verify_cmd fails on same worker." },
+        auto_fix_retries: { type: "integer", minimum: 0, maximum: 2, default: 1, description: "Auto-retry verify/UI fails on worker." },
+        quality: { type: "string", enum: ["auto", "high"], default: "auto", description: "'high'=block lite models." },
       },
     },
   },
@@ -94,6 +95,7 @@ export const TOOLS = [
         worker_lang: { type: "string", enum: ["en", "auto"], default: "en" },
         mcp_servers: { type: "array", items: { type: "string" } },
         auto_fix_retries: { type: "integer", minimum: 0, maximum: 2, default: 1 },
+        quality: { type: "string", enum: ["auto", "high"], default: "auto" },
       },
     },
   },
@@ -213,6 +215,7 @@ async function handleToolCall(name, args = {}, { onProgress = null } = {}) {
         workerLang: args.worker_lang,
         mcpServers: args.mcp_servers,
         autoFixRetries: args.auto_fix_retries,
+        quality: args.quality,
         onProgress,
       });
 
@@ -239,6 +242,7 @@ async function handleToolCall(name, args = {}, { onProgress = null } = {}) {
         workerLang: args.worker_lang,
         mcpServers: args.mcp_servers,
         autoFixRetries: args.auto_fix_retries,
+        quality: args.quality,
         onProgress,
       });
 

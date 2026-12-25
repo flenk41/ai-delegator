@@ -1,4 +1,4 @@
-# AI-Delegator v2.6.2 — Anti-Miss Review + Оптимизатор токенов + Stall Watchdog + MCP-прокси
+# AI-Delegator v2.7.0 — Quality Parity Engine + Anti-Miss Review + Оптимизатор токенов + MCP-прокси
 
 <p align="center">
   <img width="1024" height="1024" alt="752c609d-755d-49ab-a864-2f3a3fe356e9" src="https://github.com/user-attachments/assets/88d86679-19c2-4fa5-a32f-724c27ae193d" />
@@ -71,7 +71,11 @@ node ~/.ai-delegator/bin/install.mjs --target all
   - Fail-closed `allowed_paths`, `read_only`, `worktree`, алерты на чувствительные пути (`auth`/`billing`/`checkout`/`migrations`/`.env`/`package.json`/workflows), `large_deletions`, `GIT_HEAD_MOVED`, межпроцессный lockfile.
 - **Авто-ротация моделей и Stall Watchdog (`src/rotation.mjs`, `src/opencode.mjs`):**
   - Общий межклиентский кэш cooldown (`priority` или `round-robin`), автоматический обход `429`/лимитов без ложных срабатываний на текст ответа.
-  - **Детектор зависания 45 с + авто-переключение при таймауте (`v2.6.2`):** если бесплатная модель воркера молчит 45 секунд подряд (`AI_DELEGATOR_STALL_TIMEOUT_SEC`, `0` — выкл.) и не изменила ни одного файла, плагин досрочно обрывает зависший запрос, отправляет модель в короткий cooldown (`4m` с бэкоффом, `AI_DELEGATOR_TIMEOUT_COOLDOWN_SEC`) и сразу переключает задачу на следующую рабочую модель внутри того же вызова `delegate_task`. Если файлы уже изменены, ротация не срабатывает, чтобы не смешивать незавершённые правки.
+  - **Quality Parity Engine v2.7 (`src/rotation.mjs`, `src/review.mjs`, `src/opencode.mjs`):**
+    - **Тиры качества моделей (`quality: "auto" | "high"`):** сильные модели (`deepseek`, `mimo`, `big-pickle`, `nemotron-3.5-super`) всегда ранжируются строго выше lite/lightning-моделей. Параметр `quality: "high"` запрещает падать на слабые модели (`QUALITY_NO_ELIGIBLE_MODELS`), а в `"auto"` выводится предупреждение `QUALITY [WARN]`, если сработал lite-фоллбэк.
+    - **Встроенный UI/WCAG Quality Gate (`detectUiQualityAlerts`, 0 зависимостей):** автоматически проверяет изменённые `.css`/`.html`/`.js`/`.jsx`/`.tsx` на **провалы контраста WCAG 2.1 (`< 3.0:1`)** (включая наследование `body`-цвета на тёмных карточках), неопределённые CSS-переменные, неэкранированный XSS в `innerHTML`, сырые enum-статусы на кнопках и битые пути ассетов — с автоматическим внутренним фиксом через `auto_fix_retries`.
+    - **Гибридное разделение ролей (`AGENTS.md` / `SKILL.md`):** детерминированный бэкенд/API/тесты/аудит идут на воркер за `\$0`, а креативный визуальный UI/CSS — либо на сильной модели, либо по строгому контракту дизайн-токенов + `quality: "high"`.
+  - **Детектор зависания 45 с + авто-переключение при таймауте:** если бесплатная модель воркера молчит 45 секунд подряд (`AI_DELEGATOR_STALL_TIMEOUT_SEC`, `0` — выкл.) и не изменила ни одного файла, плагин досрочно обрывает зависший запрос, отправляет модель в короткий cooldown (`4m` с бэкоффом, `AI_DELEGATOR_TIMEOUT_COOLDOWN_SEC`) и сразу переключает задачу на следующую рабочую модель внутри того же вызова `delegate_task`. Если файлы уже изменены, ротация не срабатывает, чтобы не смешивать незавершённые правки.
 - **Приватность и runtime-защита OpenCode (`src/privacy.mjs`, `src/opencode.mjs`):**
   - Строго монотонная и fail-closed приватность (`local > private > free`) с наследованием корневого `.ai-delegator.json` в монорепозиториях.
   - Автоматическая инъекция `OPENCODE_CONFIG_CONTENT` при каждом запуске + безопасный мерж в `~/.config/opencode/opencode.json` (запрет чтения `.env`/ключей/`credentials.json`, запрет `git push`/`git reset --hard`/`rm -rf /`, а при `read_only: true` — запрет `edit`/`write`/`patch` на уровне движка OpenCode).
