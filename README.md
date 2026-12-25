@@ -17,27 +17,35 @@ Universal, zero-dependency **MCP server + cross-client plugin** (Node.js ESM) th
 
 Works across **Antigravity**, **Cursor**, **Claude Code**, **Claude Desktop**, **Windsurf**, **VS Code (Copilot)**, **Cline**, **Roo Code**, and any MCP-compatible client.
 
-> **Real v2.6.2 benchmark results:** **−38.1% fresh orchestrator tokens & 30 s faster** across `100K / 500K / 1M` token repos (**−56.8%** expensive output, **−65.2%** incl. cache), **−83.2% context tokens** on real **Blender MCP (`--proxy`)** at `+0.43 s`, and **−55.1% output tokens** across 2 live full-stack websites at **\$0.00** worker cost — full tables in **[BENCHMARKS.md](BENCHMARKS.md)** (🇷🇺 [BENCHMARKS.ru.md](BENCHMARKS.ru.md)).
+> **Real `v2.6.2 → v2.9.0` benchmark results:** **−38.1% fresh orchestrator tokens & 30 s faster** across `100K / 500K / 1M` repos (**−56.8%** output, **−65.2%** incl. cache), **−54.7% total & −25.9% fresh** on a `250K` 32-service repo (`32/32` hidden grader PASS), **−43.0% output & −29.6% fresh** on a brand-new full-stack website verified in real headless Edge via **`bin/ui-qa.mjs`** (`0` defects, flagship UI parity), and **−83.2% context tokens** on real **Blender MCP (`--proxy`)** at `+0.43 s` — full tables in **[BENCHMARKS.md](BENCHMARKS.md)** (🇷🇺 [BENCHMARKS.ru.md](BENCHMARKS.ru.md)).
 
 ---
 
-## Real Benchmarks (`v2.6.2` — Time vs Tokens)
+## Real Benchmarks (`v2.6.2 → v2.9.0` — Time vs Tokens)
 
-### 1. Scale Benchmark: `100K → 500K → 1M` Token Multi-File Repos (`6/6` hidden grader PASS)
+### 1. Live Website A/B + Zero-Dep Headless Browser UI-QA (`v2.9.0`, `0` defects, flagship parity)
+
+![AI-Delegator v2.9.0 — Live Site A/B + Headless UI-QA Benchmark](assets/bench_v29_site_uiqa_en.png)
+
+### 2. Enterprise `250K`-Token Repo A/B (`v2.9.0`, `32/32` hidden grader PASS)
+
+![AI-Delegator v2.9.0 — 250K-Token Repo A/B Benchmark](assets/bench_v29_250k_en.png)
+
+### 3. Scale Benchmark: `100K → 500K → 1M` Token Multi-File Repos (`6/6` hidden grader PASS)
 
 ![AI-Delegator v2.6.2 — 100K, 500K & 1M Token Scale Benchmark](assets/bench_scale_100k_500k_1m_en.png)
 
-### 2. Real Blender MCP (`--proxy`): 6-Step Live Session (`−83.2%` context, `+0.43 s`)
+### 4. Real Blender MCP (`--proxy`): 6-Step Live Session (`−83.2%` context, `+0.43 s`)
 
 ![AI-Delegator v2.6.2 — Real Blender MCP Proxy Benchmark](assets/bench_blender_mcp_en.png)
 
-### 3. Live Full-Stack Websites A/B (`16/16` live checks PASS)
-
-![AI-Delegator v2.6.2 — Live Websites A/B Benchmark](assets/bench_live_websites_en.png)
-
-### 4. Real 3D Asset in Blender 5.3 (`v2.7.1`, Cycles RTX 3050 OPTIX, `80 spp`)
+### 5. Real 3D Asset in Blender 5.3 (`v2.7.1`, Cycles RTX 3050 OPTIX, `80 spp`)
 
 ![AI-Delegator v2.7.1 — Blender 5.3 3D Asset A/B Benchmark](assets/bench_blender_3d_model_en.png)
+
+### 6. Earlier Live Websites Progression (`v2.6.2`, `16/16` live checks PASS)
+
+![AI-Delegator v2.6.2 — Live Websites A/B Benchmark](assets/bench_live_websites_en.png)
 
 ---
 
@@ -58,7 +66,17 @@ git clone https://github.com/<owner>/ai-delegator.git ~/.ai-delegator
 node ~/.ai-delegator/bin/install.mjs --target all
 ```
 
-*(Windows PowerShell: `git clone https://github.com/<owner>/ai-delegator.git "$env:USERPROFILE\.ai-delegator"; node "$env:USERPROFILE\.ai-delegator\bin\install.mjs" --target all`)*
+*(Windows PowerShell: `git clone https://github.com/flenk41/ai-delegator.git "$env:USERPROFILE\.ai-delegator"; node "$env:USERPROFILE\.ai-delegator\bin\install.mjs" --target all`)*
+
+### Open Agent Skills & Claude Code Marketplace (`v2.9.0`)
+
+```bash
+# Install Progressive Disclosure skills (ai-delegate, ai-delegate-ui, ai-critic)
+npx skills add flenk41/ai-delegator
+
+# Or inside Claude Code:
+/plugin marketplace add flenk41/ai-delegator
+```
 
 After installation, restart your MCP client (in Antigravity, enable **AI-Delegator** in the Plugins Manager).
 
@@ -74,6 +92,10 @@ After installation, restart your MCP client (in Antigravity, enable **AI-Delegat
   - Fail-closed `allowed_paths`, `read_only`, `worktree`, high-risk path alerts (`auth`, `billing`, `checkout`, `migrations`, `.env`, `package.json`, workflows), `large_deletions`, `GIT_HEAD_MOVED`, and cross-process write locking.
 - **Automatic Model Rotation & Stall Watchdog (`src/rotation.mjs`, `src/opencode.mjs`):**
   - Cross-client cooldown persistence (`priority` or `round-robin`), automatic failover on `429`/quota limits without false positives from prose text.
+  - **Visual QA, Evidence-Verified Critic & Agent Skills v2.9.0 (`bin/ui-qa.mjs`, `src/review.mjs`, `skills/`):**
+    - **Zero-Dependency Headless Browser UI-QA (`bin/ui-qa.mjs` / `ai-delegator-ui-qa`):** drives locally installed Edge/Chrome over CDP using Node's built-in `WebSocket` (0 npm deps) across Desktop (`1440×900`) and Mobile (`390×844`) viewports — catching console errors, uncaught JS exceptions, HTTP 4xx/5xx, horizontal overflow, real rendered WCAG contrast bugs, live CSS `[hidden]` bugs, and saving `.qa-shots/qa_desktop.png` + `qa_mobile.png` for the Art-Director visual pass. Plug straight into `verify_cmd`!
+    - **Evidence-Verified Cross-Check (`verifyFindingsEvidence`):** during `cross_check: 2..3` audits, automatically verifies cited `path:line` references against actual files on disk, tagging findings `[verified]` vs `[UNVERIFIED]` and reporting `evidence_verified: X/Y` to eliminate hallucinated review comments.
+    - **Open Agent Skills (Progressive Disclosure):** splits instructions into modular on-demand skills (`skills/ai-delegate`, `skills/ai-delegate-ui`, `skills/ai-critic`) + `.claude-plugin/{plugin,marketplace}.json` so heavy UI craft rules load *only* on frontend tasks, cutting idle prompt tokens on backend work.
   - **Top-Quality & Zero-Loss Engine v2.8 (`src/rotation.mjs`, `src/review.mjs`, `src/opencode.mjs`, `bin/install.mjs`):**
     - **Zero-Loss Mode (`--wrap-mcp` / `--unwrap-mcp` + mini-RTK CLI compaction):** wrap any heavy external stdio MCP server (`node bin/install.mjs --wrap-mcp all`, e.g. Blender, Postgres, GitHub) in 1 command for **−70–85% context** with **0% strong-model quality loss**; `verify_cmd` automatically strips verbose passing/CRLF noise while preserving 100% of failing diffs and stack traces.
     - **Provider Circuit-Breaker + Safe MCP Timeout Guard:** when 2 models of the same provider hit provider-wide quota exhaustion (`Free usage limit reached` / `insufficient_quota`), AI-Delegator trips a provider-level circuit-breaker (`PROVIDER_CIRCUIT_OPEN`) and fast-fails subsequent calls in **<0.05 s**; `timeout_sec` is safely clamped (`<= 150 s`, `AI_DELEGATOR_MAX_MCP_TIMEOUT_SEC=0` to disable) to prevent MCP client `context deadline exceeded` drops.

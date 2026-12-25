@@ -6,7 +6,47 @@ Real comparative measurements: **Without plugin** (strong model reads & edits fi
 
 ---
 
-## 0. v2.6.2 Full Benchmark Suite: `100K / 500K / 1M` Scale, Real Blender MCP & 2 Live Websites
+## 0. `v2.9.0` Live Benchmarks: `250K` Enterprise Repo & Live Website + Headless Browser UI-QA
+
+### E. Enterprise `250K`-Token Repo A/B (`v2.9.0`, `32/32` hidden grader PASS)
+
+![AI-Delegator v2.9.0 — 250K-Token Repo A/B Benchmark](assets/bench_v29_250k_en.png)
+
+Identical 32-microservice Node.js ESM repositories (**253,749** est. tokens, `23,990` lines, `35` files, `5` silent bugs: 2× float money drift in `svc_004_shipping`/`svc_030_catalog`, cross-tenant IDOR in `svc_011_refunds`, path traversal in `svc_017_pricing`, non-atomic stock race in `svc_024_loyalty`). Both builds passed **32/32** independent hidden grader checks (**0 remaining bugs**):
+
+| Metric | Without Plugin (`direct`) | With AI-Delegator `v2.9.0` (`iceman-free`) | Delta |
+| :--- | ---: | ---: | ---: |
+| **Total strong-model tokens (incl. cache)** | 893,161 | **404,307** | **−54.7%** (−488,854) |
+| **Fresh strong-model tokens (`in + out`)** | 103,462 | **76,654** | **−25.9%** (−26,808) |
+| **Fresh strong-model input (code reading)** | 85,098 | **61,530** | **−27.7%** (−23,568) |
+| **Expensive output tokens (strong model)** | 18,364 | **15,124** | **−17.6%** (−3,240) |
+| **Orchestrator tool calls** | 30 | **16** | **−46.7%** |
+| **Free worker tokens (`$0.00`, 3 calls)** | 0 | 153,848 fresh + 1,267,712 cache (**1.42M total**) | **\$0.00** |
+| **Wall-clock time (slow free worker trade-off)** | **208 s (3.5 min)** | 681 s (11.4 min) | +227% (+7.9 min) |
+| **Independent hidden grader** | **32 / 32 PASS** | **32 / 32 PASS** | Parity + Gateway caught & reverted 27 unintended service edits |
+
+### F. Live Full-Stack Website «RhythmFlow / Ритм» + Real Headless Edge `bin/ui-qa.mjs` (`v2.9.0`)
+
+![AI-Delegator v2.9.0 — Live Site A/B + Headless UI-QA Benchmark](assets/bench_v29_site_uiqa_en.png)
+
+Brand-new Russian full-stack Habit Tracker (Node.js ESM, 0 npm deps, REST API, glowing SVG ring, 28-day SVG heatmap, 7-day SVG bar chart, dark/light themes, `node:test`). In the delegated run, **100% of app code** was authored and polished by `opencode/iceman-free` (\$0.00) while `bin/ui-qa.mjs` verified real headless Edge (`1440×900` & `390×844`) and the Art-Director ran 1 surgical `delegate_continue` polish pass:
+
+| Metric | Without Plugin (`direct`) | With AI-Delegator `v2.9.0` (`iceman-free`) | Delta |
+| :--- | ---: | ---: | ---: |
+| **Expensive output tokens (strong model)** | 58,315 | **33,249** | **−43.0%** (−25,066) |
+| **Fresh strong-model tokens (`in + out`)** | 159,453 | **112,312** | **−29.6%** (−47,141) |
+| **Fresh strong-model input** | 101,138 | **79,063** | **−21.8%** (−22,075) |
+| **Total strong-model tokens (incl. cache)** | 941,746 | **742,428** | **−21.2%** (−199,318) |
+| **Orchestrator tool calls** | 37 | **22** | **−40.5%** |
+| **Free worker tokens (`$0.00`, 6 calls)** | 0 | 134,794 fresh + 1,129,984 cache (**1.26M total**) | **\$0.00** |
+| **Wall-clock time (slow free worker trade-off)** | **407 s (6.8 min)** | 1,107 s (18.5 min) | +172% (+11.7 min) |
+| **Unit tests & headless `bin/ui-qa.mjs`** | 12/12 PASS · **0 defects** | 9/9 PASS · **0 defects** (`0px` desktop/mobile overflow) | **Flagship UI parity** |
+
+*Honesty note:* both `v2.9.0` benchmarks ran against the slow free tier (`opencode/iceman-free`, \$0.00) while 7 other free OpenCode models hit upstream daily limits — proving token savings across **every** strong-model metric simultaneously at the explicit trade-off of longer wall-clock time (use `--preset budget-pro` or `--preset local` for fast responses).
+
+---
+
+## 0.1 `v2.6.2 → v2.7.1` Full Benchmark Suite: `100K / 500K / 1M` Scale, Real Blender MCP, Websites & 3D Asset
 
 ### A. Scale Benchmark: `100K → 500K → 1M` Token Multi-File Repos (`Time vs Tokens`)
 
@@ -197,15 +237,16 @@ xychart-beta
 
 ---
 
-## 4. Automated Test & Security Suite (`npm test` — 61/61 PASS)
+## 4. Automated Test & Security Suite (`npm test` — 74/74 PASS)
 
-AI-Delegator underwent **8 iterative adversarial audit rounds** and ships with 61 automated unit, integration, and security hardening tests:
+AI-Delegator underwent **8 iterative adversarial audit rounds** and ships with 74 automated unit, integration, browser QA, and security hardening tests:
 
 - **Core & MCP (`test/core.test.mjs`):** JSON-RPC 2.0 stdio protocol, JSONL parser, OpenCode binary & npm `.cmd` direct resolution, cross-client installer & migration.
 - **Model Rotation (`test/rotation.test.mjs`):** `priority` & `round-robin`, `retry-after` parsing, false `429` prose guard, `ALL_MODELS_EXHAUSTED`, persistent cooldowns.
 - **Git Safety Gateway & Hardening (`test/git-gateway.test.mjs`, `test/round4..8-hardening.test.mjs`):** binary-safe surgical rollback, staged index preservation, Cyrillic/space paths, `git mv`, unborn HEAD, `headMoved` commit rollback, crash-recovery rollback, RCE `verifyCmd` block, monotonic & fail-closed privacy, fail-closed `allowed_paths`, cross-repo rollback block, TOCTOU lockfile guard, BatBadBut (CVE-2024-27980) & flag-injection defense.
 - **v2.4 / v2.5 (`test/v24-upgrades.test.mjs`, `test/updater.test.mjs`):** content-addressed blob backups (>4 MB) with GC, non-git snapshot/rollback & 50,000-file tracker, runtime `OPENCODE_CONFIG_CONTENT` + `opencode.json` hardening, privacy-safe GitHub update checker (`UPDATE_AVAILABLE`).
-- **v2.6 / v2.6.2 (`test/v26-review.test.mjs`, `test/v26-mcp-proxy-passthrough.test.mjs`, `test/rotation.test.mjs`):** full report persistence & `delegate_report`, hotspot spot-checks (excluding static `.css`/`.html`/`.md`/`.svg`), coverage checklists, parallel multi-model `cross_check`, `worker_lang: "en"`, L1/L2 context compression, minified schemas + `minimal` toolset, universal MCP `--proxy` (E2E stdio), trusted OpenCode MCP passthrough, turn-savers, `auto_fix_retries`, default `permission.skill: deny`, persistent `stats.json` telemetry, and **45s zero-output stall watchdog + safe timeout auto-failover**.
+- **v2.6 / v2.6.2 (`test/v26-review.test.mjs`, `test/v26-mcp-proxy-passthrough.test.mjs`, `test/rotation.test.mjs`):** full report persistence & `delegate_report`, hotspot spot-checks (excluding static `.css`/`.html`/`.md`/`.svg`), coverage checklists, parallel multi-model `cross_check`, `worker_lang: "en"`, L1/L2 context compression, minified schemas + `minimal` toolset, universal MCP `--proxy` (E2E stdio), trusted OpenCode MCP passthrough, turn-savers, `auto_fix_retries`, default `permission.skill: deny`, persistent `stats.json` telemetry, and zero-output stall watchdog + timeout failover.
+- **v2.7 / v2.8 / v2.9 (`test/v27-quality-parity.test.mjs`, `test/v28-top-quality.test.mjs`, `test/v29-visual-qa-skills.test.mjs`):** model quality tiers (`quality: "high"`), WCAG 2.1 contrast & `[hidden]` & XSS static UI gate, `--wrap-mcp` / `--unwrap-mcp` Zero-Loss wrapper, mini-RTK `compactCliOutput`, `PROVIDER_CIRCUIT_OPEN` breaker, `<=150s` MCP timeout guard, automatic syntax gate + `ESCALATE:`, `--preset budget-pro|local`, **`bin/ui-qa.mjs` real headless Edge/Chrome CDP QA**, **`verifyFindingsEvidence` (`path:line` disk grounding)**, and **Agent Skills / Claude Marketplace manifests**.
 
 ---
 

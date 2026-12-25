@@ -18,27 +18,35 @@
 
 Работает в **Antigravity**, **Cursor**, **Claude Code**, **Claude Desktop**, **Windsurf**, **VS Code (Copilot)**, **Cline**, **Roo Code** и любом другом MCP-клиенте.
 
-> **Реальные замеры v2.6.2:** **−38,1% свежих токенов оркестратора и на 30 с быстрее** на кодовых базах `100K / 500K / 1M` токенов (**−56,8%** дорогих output, **−65,2%** с кэшем), **−83,2% токенов контекста** на реальном **Blender MCP (`--proxy`)** при `+0,43 с`, и **−55,1% output-токенов** на 2 живых веб-сайтах при **\$0,00** стоимости воркера — подробные таблицы в **[BENCHMARKS.ru.md](BENCHMARKS.ru.md)** (🇬🇧 [BENCHMARKS.md](BENCHMARKS.md)).
+> **Реальные замеры `v2.6.2 → v2.9.0`:** **−38,1% свежих токенов оркестратора и на 30 с быстрее** на кодовых базах `100K / 500K / 1M` (**−56,8%** output, **−65,2%** с кэшем), **−54,7% всего и −25,9% свежих** на `250K` репозитории из 32 сервисов (`32/32` скрытый грейдер PASS), **−43,0% output и −29,6% свежих** на новом живом сайте с проверкой в реальном headless Edge через **`bin/ui-qa.mjs`** (`0` дефектов, паритет качества UI), и **−83,2% токенов контекста** на реальном **Blender MCP (`--proxy`)** при `+0,43 с` — подробные таблицы в **[BENCHMARKS.ru.md](BENCHMARKS.ru.md)** (🇬🇧 [BENCHMARKS.md](BENCHMARKS.md)).
 
 ---
 
-## Реальные замеры (`v2.6.2` — Время vs Токены)
+## Реальные замеры (`v2.6.2 → v2.9.0` — Время vs Токены)
 
-### 1. Масштабирование: кодовые базы `100K → 500K → 1M` токенов (`6/6` скрытый грейдер PASS)
+### 1. Живой сайт + встроенный Headless Browser UI-QA (`v2.9.0`, `0` дефектов, паритет UI)
+
+![AI-Delegator v2.9.0 — Живой сайт + Headless UI-QA](assets/bench_v29_site_uiqa_ru.png)
+
+### 2. Репозиторий на `250K` токенов (`v2.9.0`, `32/32` скрытый автогрейдер PASS)
+
+![AI-Delegator v2.9.0 — Замер на 250K репозитории](assets/bench_v29_250k_ru.png)
+
+### 3. Масштабирование: кодовые базы `100K → 500K → 1M` токенов (`6/6` скрытый грейдер PASS)
 
 ![AI-Delegator v2.6.2 — Замер масштабирования 100K, 500K и 1M токенов](assets/bench_scale_100k_500k_1m_ru.png)
 
-### 2. Реальный MCP Blender (`--proxy`): 6-шаговая сессия (`−83,2%` контекста, `+0,43 с`)
+### 4. Реальный MCP Blender (`--proxy`): 6-шаговая сессия (`−83,2%` контекста, `+0,43 с`)
 
 ![AI-Delegator v2.6.2 — Замер универсального прокси на Blender MCP](assets/bench_blender_mcp_ru.png)
 
-### 3. Два живых веб-сайта с нуля (`16/16` live-проверок PASS)
-
-![AI-Delegator v2.6.2 — Замер на 2 живых сайтах](assets/bench_live_websites_ru.png)
-
-### 4. Живая 3D-модель в Blender 5.3 (`v2.7.1`, Cycles RTX 3050 OPTIX, `80 spp`)
+### 5. Живая 3D-модель в Blender 5.3 (`v2.7.1`, Cycles RTX 3050 OPTIX, `80 spp`)
 
 ![AI-Delegator v2.7.1 — Замер на живой 3D-модели в Blender 5.3](assets/bench_blender_3d_model_ru.png)
+
+### 6. Предыдущая серия живых сайтов (`v2.6.2`, `16/16` live-проверок PASS)
+
+![AI-Delegator v2.6.2 — Замер на 2 живых сайтах](assets/bench_live_websites_ru.png)
 
 ---
 
@@ -59,7 +67,17 @@ git clone https://github.com/<owner>/ai-delegator.git ~/.ai-delegator
 node ~/.ai-delegator/bin/install.mjs --target all
 ```
 
-*(Windows PowerShell: `git clone https://github.com/<owner>/ai-delegator.git "$env:USERPROFILE\.ai-delegator"; node "$env:USERPROFILE\.ai-delegator\bin\install.mjs" --target all`)*
+*(Windows PowerShell: `git clone https://github.com/flenk41/ai-delegator.git "$env:USERPROFILE\.ai-delegator"; node "$env:USERPROFILE\.ai-delegator\bin\install.mjs" --target all`)*
+
+### Открытые Agent Skills и Claude Code Marketplace (`v2.9.0`)
+
+```bash
+# Установка модульных скиллов (ai-delegate, ai-delegate-ui, ai-critic)
+npx skills add flenk41/ai-delegator
+
+# Или внутри Claude Code:
+/plugin marketplace add flenk41/ai-delegator
+```
 
 После установки перезапустите клиент (в Antigravity включите **AI-Delegator** в Plugins Manager).
 
@@ -75,6 +93,10 @@ node ~/.ai-delegator/bin/install.mjs --target all
   - Fail-closed `allowed_paths`, `read_only`, `worktree`, алерты на чувствительные пути (`auth`/`billing`/`checkout`/`migrations`/`.env`/`package.json`/workflows), `large_deletions`, `GIT_HEAD_MOVED`, межпроцессный lockfile.
 - **Авто-ротация моделей и Stall Watchdog (`src/rotation.mjs`, `src/opencode.mjs`):**
   - Общий межклиентский кэш cooldown (`priority` или `round-robin`), автоматический обход `429`/лимитов без ложных срабатываний на текст ответа.
+  - **Живой Browser UI-QA, верификация критика и Agent Skills v2.9.0 (`bin/ui-qa.mjs`, `src/review.mjs`, `skills/`):**
+    - **Headless Browser UI-QA без зависимостей (`bin/ui-qa.mjs` / `ai-delegator-ui-qa`):** управляет локальным Edge/Chrome по CDP через встроенный `WebSocket` в Node (0 npm-зависимостей) на Desktop (`1440×900`) и Mobile (`390×844`) — ловит ошибки консоли, неперехваченные JS-исключения, HTTP 4xx/5xx, горизонтальный overflow, реальный вычисленный контраст WCAG, баги CSS `[hidden]` в живом DOM и сохраняет `.qa-shots/qa_desktop.png` + `qa_mobile.png` для визуального контроля Арт-Директора. Подключается прямо в `verify_cmd`!
+    - **Верификация доказательств в `cross_check` (`verifyFindingsEvidence`):** при мультимодельном ревью (`cross_check: 2..3`) автоматически сверяет все ссылки `path:line` с реальными файлами на диске, помечая находки `[verified]` или `[UNVERIFIED]` и выводя счётчик `evidence_verified: X/Y` — отсекая галлюцинации ревьюеров.
+    - **Открытые Agent Skills (Progressive Disclosure):** разбивает инструкции на подгружаемые по требованию скиллы (`skills/ai-delegate`, `skills/ai-delegate-ui`, `skills/ai-critic`) + `.claude-plugin/{plugin,marketplace}.json` — тяжёлый UI-контракт грузится *только* на фронтенд-задачах, экономя фоновые токены на бэкенде.
   - **Top-Quality & Zero-Loss Engine v2.8 (`src/rotation.mjs`, `src/review.mjs`, `src/opencode.mjs`, `bin/install.mjs`):**
     - **Режим нулевой потери качества (`--wrap-mcp` / `--unwrap-mcp` + mini-RTK сжатие CLI):** одной командой оборачивает тяжёлые внешние stdio MCP-серверы (`node bin/install.mjs --wrap-mcp all`, например Blender, Postgres, GitHub) → **−70–85% контекста при 0% потери качества сильной модели**; `verify_cmd` автоматически вырезает шум прошедших тестов и CRLF-варнинги, сохраняя 100% ошибок и diff.
     - **Провайдерский Circuit-Breaker + защита от MCP-обрывов:** если 2 модели одного провайдера ушли в общую квоту (`Free usage limit reached` / `insufficient_quota`), срабатывает провайдерский circuit-breaker (`PROVIDER_CIRCUIT_OPEN`), и следующие вызовы мгновенно откатываются за **<0,05 с**; `timeout_sec` безопасно ограничивается (`<= 150 с`, `AI_DELEGATOR_MAX_MCP_TIMEOUT_SEC=0` для отключения), чтобы MCP-клиент не обрывал вызов с `context deadline exceeded`.
