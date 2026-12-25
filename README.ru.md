@@ -1,4 +1,4 @@
-# AI-Delegator v2.6.1 — Anti-Miss Review + Оптимизатор токенов + Универсальный MCP-прокси
+# AI-Delegator v2.6.2 — Anti-Miss Review + Оптимизатор токенов + Stall Watchdog + MCP-прокси
 
 <p align="center">
   <img width="1024" height="1024" alt="752c609d-755d-49ab-a864-2f3a3fe356e9" src="https://github.com/user-attachments/assets/88d86679-19c2-4fa5-a32f-724c27ae193d" />
@@ -53,8 +53,9 @@ node ~/.ai-delegator/bin/install.mjs --target all
   - Бинарно-безопасный хирургический **`delegate_rollback`** — сохраняет ваш staged-индекс и незакоммиченные правки, хранит большие pre-dirty файлы (>256 КБ, по умолчанию до 100 МБ, настраивается через `AI_DELEGATOR_MAX_BACKUP_MB`) в контент-адресуемом blob-хранилище с авто-GC, и работает **как в git-репозиториях, так и в обычных не-git папках** (трекер до **50 000 файлов**).
   - Независимая проверка **`verify_cmd`** (воркер не может её подделать; `verifyCmd` из недоверенного `.ai-delegator.json` заблокирован от RCE) + **`auto_rollback_on_fail`** (откатывает провальные, таймаутные и прерванные правки).
   - Fail-closed `allowed_paths`, `read_only`, `worktree`, алерты на чувствительные пути (`auth`/`billing`/`checkout`/`migrations`/`.env`/`package.json`/workflows), `large_deletions`, `GIT_HEAD_MOVED`, межпроцессный lockfile.
-- **Авто-ротация моделей (`src/rotation.mjs`):**
+- **Авто-ротация моделей и Stall Watchdog (`src/rotation.mjs`, `src/opencode.mjs`):**
   - Общий межклиентский кэш cooldown (`priority` или `round-robin`), автоматический обход `429`/лимитов без ложных срабатываний на текст ответа.
+  - **Детектор зависания 45 с + авто-переключение при таймауте (`v2.6.2`):** если бесплатная модель воркера молчит 45 секунд подряд (`AI_DELEGATOR_STALL_TIMEOUT_SEC`, `0` — выкл.) и не изменила ни одного файла, плагин досрочно обрывает зависший запрос, отправляет модель в короткий cooldown (`4m` с бэкоффом, `AI_DELEGATOR_TIMEOUT_COOLDOWN_SEC`) и сразу переключает задачу на следующую рабочую модель внутри того же вызова `delegate_task`. Если файлы уже изменены, ротация не срабатывает, чтобы не смешивать незавершённые правки.
 - **Приватность и runtime-защита OpenCode (`src/privacy.mjs`, `src/opencode.mjs`):**
   - Строго монотонная и fail-closed приватность (`local > private > free`) с наследованием корневого `.ai-delegator.json` в монорепозиториях.
   - Автоматическая инъекция `OPENCODE_CONFIG_CONTENT` при каждом запуске + безопасный мерж в `~/.config/opencode/opencode.json` (запрет чтения `.env`/ключей/`credentials.json`, запрет `git push`/`git reset --hard`/`rm -rf /`, а при `read_only: true` — запрет `edit`/`write`/`patch` на уровне движка OpenCode).

@@ -13,7 +13,7 @@ import {
   parseRetryAfterMs,
   resetRotationCooldowns,
 } from "../src/rotation.mjs";
-import { runDelegatedTask } from "../src/opencode.mjs";
+import { runDelegatedTask, spawnCapture } from "../src/opencode.mjs";
 
 function makeTempState() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aidel-rot-"));
@@ -161,6 +161,154 @@ test("runDelegatedTask rotates on real 429, ignores false 429 in finalText, and 
     });
     assert.equal(exRes.isError, true);
     assert.match(exRes.text, /ALL_MODELS_EXHAUSTED/);
+  } finally {
+    if (prevA === undefined) delete process.env.AI_DELEGATOR_FALLBACK_MODELS;
+    else process.env.AI_DELEGATOR_FALLBACK_MODELS = prevA;
+    if (prevO === undefined) delete process.env.OPENCODE_FALLBACK_MODELS;
+    else process.env.OPENCODE_FALLBACK_MODELS = prevO;
+    tmp.cleanup();
+  }
+});
+
+test("v2.6.2 stall watchdog aborts silent processes early and resets on stdout activity", async () => {
+  // 1) Completely silent child process should be aborted by stallTimeoutMs (~250ms), well before 5000ms
+  const stalledRes = await spawnCapture(
+    process.execPath,
+    ["-e", "setTimeout(() => console.log('late'), 5000);"],
+    { timeoutMs: 5000, stallTimeoutMs: 250 }
+  );
+  assert.equal(stalledRes.timedOut, true);
+  assert.equal(stalledRes.stalled, true);
+  assert.ok(stalledRes.durationMs < 3500, `expected quick stall abort, got ${stalledRes.durationMs}ms`);
+
+  // 2) Active child emitting stdout every 80ms for 400ms must NOT trigger a 250ms stall timeout
+  const activeRes = await spawnCapture(
+    process.execPath,
+    [
+      "-e",
+      "let n=0; const id=setInterval(()=>{ console.log('tick '+n); if(++n>=5){ clearInterval(id); } }, 80);",
+    ],
+    { timeoutMs: 5000, stallTimeoutMs: 250 }
+  );
+  assert.equal(activeRes.code, 0);
+  assert.equal(activeRes.timedOut, false);
+  assert.equal(activeRes.stalled, false);
+  assert.match(activeRes.stdout, /tick 4/);
+});
+
+test("v2.6.2 timeout/stall cooldown & auto-failover rotates on 0-change hang, never rotates after partial edits", async () => {
+  const tmp = makeTempState();
+  const prevA = process.env.AI_DELEGATOR_FALLBACK_MODELS;
+  const prevO = process.env.OPENCODE_FALLBACK_MODELS;
+  process.env.AI_DELEGATOR_FALLBACK_MODELS = "opencode/stalled-free,opencode/healthy-free";
+  delete process.env.OPENCODE_FALLBACK_MODELS;
+
+  try {
+    // 1) Stalled model with 0 file edits -> cooldown + immediate failover inside same call
+    const seen = [];
+    const seenTimeouts = [];
+    const res1 = await runDelegatedTask({
+      message: "Build module",
+      cwd: tmp.dir,
+      includeDiff: "none",
+      timeoutSec: 150,
+      statePath: tmp.statePath,
+      locksDir: tmp.locksDir,
+      snapshotsPath: path.join(path.dirname(tmp.statePath), "snaps.json"),
+      executor: async (_b, opts, _cwd, tSec) => {
+        seen.push(opts.model);
+        seenTimeouts.push(tSec);
+        if (opts.model === "opencode/stalled-free") {
+          return {
+            execResult: { code: 1, stderr: "", stdout: "", timedOut: true, stalled: true, durationMs: 45_000 },
+            parsed: { parsedJson: false, sessionId: null, finalText: "", toolCounts: {}, tokens: { input: 100, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 }, totalCost: 0, errors: [] },
+            retriedStandalone: false,
+          };
+        }
+        return {
+          execResult: { code: 0, stderr: "", stdout: "", timedOut: false, stalled: false, durationMs: 12_000 },
+          parsed: { parsedJson: true, sessionId: "ses_ok_2", finalText: "Done cleanly.", toolCounts: { write: 1 }, tokens: { input: 500, output: 120, reasoning: 0, cacheRead: 0, cacheWrite: 0 }, totalCost: 0, errors: [] },
+          retriedStandalone: false,
+        };
+      },
+    });
+    assert.equal(res1.isError, false);
+    assert.deepEqual(seen, ["opencode/stalled-free", "opencode/healthy-free"]);
+    assert.equal(seenTimeouts[0], 150);
+    assert.ok(seenTimeouts[1] <= 105 && seenTimeouts[1] >= 90, `expected remaining budget ~105s, got ${seenTimeouts[1]}`);
+    assert.match(res1.text, /rotated_past:.*stalled-free.*stalled/);
+
+    // Next call automatically skips stalled-free while in cooldown
+    const seenNext = [];
+    const resNext = await runDelegatedTask({
+      message: "Second call",
+      cwd: tmp.dir,
+      includeDiff: "none",
+      statePath: tmp.statePath,
+      locksDir: tmp.locksDir,
+      snapshotsPath: path.join(path.dirname(tmp.statePath), "snaps.json"),
+      executor: async (_b, opts) => {
+        seenNext.push(opts.model);
+        return {
+          execResult: { code: 0, stderr: "", stdout: "", timedOut: false, stalled: false, durationMs: 100 },
+          parsed: { parsedJson: true, sessionId: "ses_next", finalText: "Fast.", toolCounts: {}, tokens: { input: 10, output: 5, reasoning: 0, cacheRead: 0, cacheWrite: 0 }, totalCost: 0, errors: [] },
+          retriedStandalone: false,
+        };
+      },
+    });
+    assert.equal(resNext.isError, false);
+    assert.deepEqual(seenNext, ["opencode/healthy-free"]);
+
+    // 2) Full 150s timeout with 0 changes -> marks cooldown for future calls, does NOT start a 2nd attempt past budget
+    resetRotationCooldowns(tmp.statePath);
+    const seenBudget = [];
+    const resBudget = await runDelegatedTask({
+      message: "Full timeout",
+      cwd: tmp.dir,
+      includeDiff: "none",
+      timeoutSec: 150,
+      statePath: tmp.statePath,
+      locksDir: tmp.locksDir,
+      snapshotsPath: path.join(path.dirname(tmp.statePath), "snaps.json"),
+      executor: async (_b, opts) => {
+        seenBudget.push(opts.model);
+        return {
+          execResult: { code: 1, stderr: "", stdout: "", timedOut: true, stalled: false, durationMs: 150_000 },
+          parsed: { parsedJson: false, sessionId: null, finalText: "", toolCounts: {}, tokens: { input: 50, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 }, totalCost: 0, errors: [] },
+          retriedStandalone: false,
+        };
+      },
+    });
+    assert.equal(resBudget.isError, true);
+    assert.deepEqual(seenBudget, ["opencode/stalled-free"]);
+    const qAfter = getCandidateQueue(["opencode/stalled-free", "opencode/healthy-free"], { statePath: tmp.statePath, advanceCursor: false });
+    assert.deepEqual(qAfter.candidates, ["opencode/healthy-free"]);
+
+    // 3) Safety: timeout AFTER modifying a file must NOT rotate to a second model
+    resetRotationCooldowns(tmp.statePath);
+    const seenPartial = [];
+    const resPartial = await runDelegatedTask({
+      message: "Partial edits",
+      cwd: tmp.dir,
+      includeDiff: "none",
+      timeoutSec: 150,
+      statePath: tmp.statePath,
+      locksDir: tmp.locksDir,
+      snapshotsPath: path.join(path.dirname(tmp.statePath), "snaps.json"),
+      executor: async (_b, opts) => {
+        seenPartial.push(opts.model);
+        fs.writeFileSync(path.join(tmp.dir, "partial.txt"), "half-written\n");
+        return {
+          execResult: { code: 1, stderr: "", stdout: "", timedOut: true, stalled: true, durationMs: 45_000 },
+          parsed: { parsedJson: false, sessionId: null, finalText: "", toolCounts: { write: 1 }, tokens: { input: 50, output: 20, reasoning: 0, cacheRead: 0, cacheWrite: 0 }, totalCost: 0, errors: [] },
+          retriedStandalone: false,
+        };
+      },
+    });
+    assert.equal(resPartial.isError, true);
+    assert.deepEqual(seenPartial, ["opencode/stalled-free"]);
+    const qPartial = getCandidateQueue(["opencode/stalled-free", "opencode/healthy-free"], { statePath: tmp.statePath, advanceCursor: false });
+    assert.deepEqual(qPartial.candidates, ["opencode/stalled-free", "opencode/healthy-free"]);
   } finally {
     if (prevA === undefined) delete process.env.AI_DELEGATOR_FALLBACK_MODELS;
     else process.env.AI_DELEGATOR_FALLBACK_MODELS = prevA;

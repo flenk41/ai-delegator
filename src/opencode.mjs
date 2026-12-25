@@ -265,6 +265,7 @@ export function spawnCapture(command, args, options = {}) {
     cwd,
     env,
     timeoutMs = 150_000,
+    stallTimeoutMs = 0,
     maxBufferBytes = 10 * 1024 * 1024,
     shell = false,
     onStdoutLine = null,
@@ -309,6 +310,7 @@ export function spawnCapture(command, args, options = {}) {
         stdout: "",
         stderr: "",
         timedOut: false,
+        stalled: false,
         spawnError: err instanceof Error ? err.message : String(err),
         durationMs: Date.now() - start,
       });
@@ -319,7 +321,20 @@ export function spawnCapture(command, args, options = {}) {
     let stderr = "";
     let lineBuf = "";
     let timedOut = false;
+    let stalled = false;
     let spawnError = null;
+    let stallTimer = null;
+
+    const resetStallTimer = () => {
+      if (stallTimer) clearTimeout(stallTimer);
+      if (settled || !(stallTimeoutMs > 0)) return;
+      stallTimer = setTimeout(() => {
+        if (settled) return;
+        timedOut = true;
+        stalled = true;
+        killProcessTree(child);
+      }, stallTimeoutMs);
+    };
 
     const appendLimited = (current, str) => {
       if (current.length >= maxBufferBytes) return current;
@@ -331,6 +346,7 @@ export function spawnCapture(command, args, options = {}) {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
+      if (stallTimer) clearTimeout(stallTimer);
       if (onStdoutLine && lineBuf.trim()) onStdoutLine(lineBuf);
       resolve({
         code: code ?? (spawnError ? 1 : 0),
@@ -338,12 +354,14 @@ export function spawnCapture(command, args, options = {}) {
         stdout,
         stderr,
         timedOut,
+        stalled,
         spawnError: spawnError ? spawnError.message : null,
         durationMs: Date.now() - start,
       });
     };
 
     child.stdout?.on("data", (chunk) => {
+      if (chunk && chunk.length > 0) resetStallTimer();
       const str = chunk.toString("utf8");
       stdout = appendLimited(stdout, str);
       if (onStdoutLine) {
@@ -356,6 +374,7 @@ export function spawnCapture(command, args, options = {}) {
       }
     });
     child.stderr?.on("data", (chunk) => {
+      if (chunk && chunk.length > 0) resetStallTimer();
       stderr = appendLimited(stderr, chunk.toString("utf8"));
     });
 
@@ -366,6 +385,7 @@ export function spawnCapture(command, args, options = {}) {
             killProcessTree(child);
           }, timeoutMs)
         : null;
+    resetStallTimer();
 
     child.on("error", (err) => {
       spawnError = err;
@@ -957,7 +977,7 @@ export function formatCompactReport({
     lines.push(`- **token_tip:** ${tokenTip}`);
   }
   lines.push(
-    `- **status:** backend=\`${backend}\`, exit=${execResult.code}${execResult.timedOut ? " (TIMED OUT)" : ""}, duration=${durationSec}s${retriedStandalone ? ", standalone-fallback" : ""}, privacy=\`${privacyProfile}\``
+    `- **status:** backend=\`${backend}\`, exit=${execResult.code}${execResult.stalled ? " (STALLED — no output)" : execResult.timedOut ? " (TIMED OUT)" : ""}, duration=${durationSec}s${retriedStandalone ? ", standalone-fallback" : ""}, privacy=\`${privacyProfile}\``
   );
   if (model) lines.push(`- **model:** \`${model}\``);
   if (Array.isArray(workerMcpNames) && workerMcpNames.length > 0) {
@@ -1226,11 +1246,24 @@ async function executeSingleAttempt(
         ),
       };
 
+  const totalTimeoutMs = Math.max(10, Number(timeoutSec) || 150) * 1000;
+  const rawStallSec =
+    runOpts.stallTimeoutSec !== undefined
+      ? Number(runOpts.stallTimeoutSec)
+      : process.env.AI_DELEGATOR_STALL_TIMEOUT_SEC !== undefined
+        ? Number(process.env.AI_DELEGATOR_STALL_TIMEOUT_SEC)
+        : 45;
+  const stallTimeoutMs =
+    Number.isFinite(rawStallSec) && rawStallSec > 0 && rawStallSec * 1000 < totalTimeoutMs
+      ? rawStallSec * 1000
+      : 0;
+
   try {
     let execResult = await spawnCapture(binPath, buildRunArgs(effectiveRunOpts), {
       cwd,
       env: spawnEnv,
-      timeoutMs: Math.max(10, Number(timeoutSec) || 150) * 1000,
+      timeoutMs: totalTimeoutMs,
+      stallTimeoutMs,
       onStdoutLine: handleLine,
     });
 
@@ -1248,7 +1281,8 @@ async function executeSingleAttempt(
         {
           cwd,
           env: spawnEnv,
-          timeoutMs: Math.max(10, Number(timeoutSec) || 150) * 1000,
+          timeoutMs: totalTimeoutMs,
+          stallTimeoutMs,
           onStdoutLine: handleLine,
         }
       );
@@ -1291,7 +1325,7 @@ export function extractFailureReason(text) {
     .map((l) => l.trim())
     .filter(Boolean);
   const pick =
-    lines.find((l) => /\b(ALL_MODELS_EXHAUSTED|PRIVACY_NO_ELIGIBLE_MODELS|TIMED OUT|rate.?limit|429)\b/i.test(l)) ||
+    lines.find((l) => /\b(ALL_MODELS_EXHAUSTED|PRIVACY_NO_ELIGIBLE_MODELS|STALLED|TIMED OUT|rate.?limit|429)\b/i.test(l)) ||
     lines.find((l) => /(error|EPERM|EACCES|denied|failed)/i.test(l) && !/^#/.test(l)) ||
     lines.find((l) => /exit=\d+/.test(l)) ||
     lines[0] ||
@@ -1895,6 +1929,12 @@ export async function runDelegatedTask(options) {
         ? Math.trunc(Number(maxRotations))
         : 6;
     const attemptsLimit = Math.max(1, Math.min(candidates.length, safeMaxRotations));
+    const totalBudgetSec = Math.max(10, Number(timeoutSec) || 150);
+    const totalStartMs = Date.now();
+    let cumulativeAttemptMs = 0;
+    const rawTimeoutCooldownSec = process.env.AI_DELEGATOR_TIMEOUT_COOLDOWN_SEC;
+    const timeoutCooldownSec =
+      rawTimeoutCooldownSec !== undefined ? Number(rawTimeoutCooldownSec) : 240;
     let finalAttempt = null;
     let finalModel = candidates[0];
     let allRotatableFailures = pool.length > 0;
@@ -1902,6 +1942,12 @@ export async function runDelegatedTask(options) {
     for (let i = 0; i < attemptsLimit; i += 1) {
       const candidateModel = candidates[i];
       finalModel = candidateModel;
+      const elapsedBeforeSec = Math.max(
+        (Date.now() - totalStartMs) / 1000,
+        cumulativeAttemptMs / 1000
+      );
+      const attemptTimeoutSec =
+        i === 0 ? totalBudgetSec : Math.max(20, Math.floor(totalBudgetSec - elapsedBeforeSec));
 
       const attempt = await executor(
         resolved.path,
@@ -1922,10 +1968,11 @@ export async function runDelegatedTask(options) {
           mcpConfig: resolvedMcp.mcpConfig,
         },
         cwd,
-        timeoutSec,
+        attemptTimeoutSec,
         onProgress
       );
       finalAttempt = attempt;
+      cumulativeAttemptMs += Number(attempt.execResult?.durationMs || 0);
 
       const ok =
         attempt.execResult.code === 0 &&
@@ -1963,6 +2010,57 @@ export async function runDelegatedTask(options) {
           reason: `rate-limit/quota, cooldown ${remStr}`,
         });
         continue;
+      }
+
+      // Timeout / stall cooldown + safe auto-failover when worker made 0 file changes
+      if (
+        candidateModel &&
+        allowFallback &&
+        !sessionId &&
+        attempt.execResult.timedOut &&
+        Number.isFinite(timeoutCooldownSec) &&
+        timeoutCooldownSec > 0
+      ) {
+        let zeroChanges = false;
+        if (preGate) {
+          const checkGate = await evaluatePostRunGate(preGate, {
+            readOnly,
+            allowedPaths: effectiveAllowedPaths,
+          });
+          zeroChanges =
+            checkGate.delta.allChanged.length === 0 && !checkGate.delta.headMoved;
+        } else {
+          zeroChanges =
+            Boolean(readOnly) ||
+            Object.keys(attempt.parsed.toolCounts || {}).every(
+              (k) => !/write|edit|patch|bash|shell/i.test(k)
+            );
+        }
+
+        if (zeroChanges) {
+          const tag = attempt.execResult.stalled
+            ? "stalled — no output"
+            : "timed out (0 changes)";
+          const cd = markModelCooldown(candidateModel, tag, {
+            statePath,
+            defaultCooldownSec: timeoutCooldownSec,
+          });
+          const remStr = formatDurationShort(cd.cooldownUntil - Date.now());
+          rotationHistory.push({
+            model: candidateModel,
+            reason: `${tag}, cooldown ${remStr}`,
+          });
+          const elapsedAfterSec = Math.max(
+            (Date.now() - totalStartMs) / 1000,
+            cumulativeAttemptMs / 1000
+          );
+          const remainingSec = totalBudgetSec - elapsedAfterSec;
+          if (i + 1 === attemptsLimit || remainingSec >= 20) {
+            continue;
+          }
+          allRotatableFailures = false;
+          break;
+        }
       }
 
       allRotatableFailures = false;
@@ -2044,7 +2142,11 @@ export async function runDelegatedTask(options) {
       : 1;
     let autoFixNote = null;
     let autoFixSavedTurns = 0;
-    let remainingBudgetSec = Math.max(0, (Number(timeoutSec) || 150) - (finalAttempt.execResult.durationMs || 0) / 1000);
+    const elapsedBeforeAutoFixSec = Math.max(
+      (Date.now() - totalStartMs) / 1000,
+      cumulativeAttemptMs / 1000
+    );
+    let remainingBudgetSec = Math.max(0, totalBudgetSec - elapsedBeforeAutoFixSec);
     let retriesDone = 0;
     while (
       effectiveVerifyCmd &&

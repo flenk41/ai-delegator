@@ -9,7 +9,7 @@
 
 <img width="875" height="565" alt="image" src="https://github.com/user-attachments/assets/d8ae0d3a-667a-443f-8b96-025fa84ed199" />
 
-# AI-Delegator v2.6.1 — Anti-Miss Review + Token Optimizer + Universal MCP Proxy
+# AI-Delegator v2.6.2 — Anti-Miss Review + Token Optimizer + Stall Watchdog + Universal MCP Proxy
 
 🇬🇧 **English** | 🇷🇺 **[Русский](README.ru.md)**
 
@@ -52,8 +52,9 @@ After installation, restart your MCP client (in Antigravity, enable **AI-Delegat
   - Binary-safe surgical **`delegate_rollback`** — preserves your staged index and uncommitted edits, stores large pre-dirty files (>256 KB, up to 100 MB default, configurable via `AI_DELEGATOR_MAX_BACKUP_MB`) in a content-addressed blob store with automatic GC, and works in **both git repositories and non-git directories** (tracker scales up to **50,000 files**).
   - Independent **`verify_cmd`** (cannot be spoofed by worker; `verifyCmd` inside untrusted `.ai-delegator.json` is blocked to prevent RCE) + **`auto_rollback_on_fail`** (reverts failed, timed-out, or interrupted edits).
   - Fail-closed `allowed_paths`, `read_only`, `worktree`, high-risk path alerts (`auth`, `billing`, `checkout`, `migrations`, `.env`, `package.json`, workflows), `large_deletions`, `GIT_HEAD_MOVED`, and cross-process write locking.
-- **Automatic Model Rotation (`src/rotation.mjs`):**
+- **Automatic Model Rotation & Stall Watchdog (`src/rotation.mjs`, `src/opencode.mjs`):**
   - Cross-client cooldown persistence (`priority` or `round-robin`), automatic failover on `429`/quota limits without false positives from prose text.
+  - **45s Zero-Output Stall Watchdog + Timeout Failover (`v2.6.2`):** if a remote free model hangs silently for 45s (`AI_DELEGATOR_STALL_TIMEOUT_SEC`, `0` to disable) and made **0 file edits**, AI-Delegator aborts early, puts the frozen model on short cooldown (`4m` with backoff, `AI_DELEGATOR_TIMEOUT_COOLDOWN_SEC`), and immediately fails over to the next healthy model within the same `delegate_task` call. Never rotates mid-edit if files were already modified.
 - **Privacy & Runtime OpenCode Hardening (`src/privacy.mjs`, `src/opencode.mjs`):**
   - Strictly monotonic, fail-closed privacy (`local > private > free`) with monorepo root `.ai-delegator.json` inheritance.
   - Auto-injects `OPENCODE_CONFIG_CONTENT` on every run and merges safe deny rules into `~/.config/opencode/opencode.json` (denies reading `.env`/keys/`credentials.json`, denies `git push`/`git reset --hard`/`rm -rf /`, and denies `edit`/`write`/`patch` during `read_only: true`).
