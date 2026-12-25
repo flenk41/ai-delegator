@@ -1,6 +1,6 @@
 <img width="1200" height="820" alt="image" src="https://github.com/user-attachments/assets/e97581e5-4c83-4e64-b76e-63580a0b030a" />
 
-# AI-Delegator v2.6 (Anti-Miss Review) — Hardened Gateway + Blob Snapshots + Auto-Update Check
+# AI-Delegator v2.6.1 — Anti-Miss Review + Token Optimizer + Universal MCP Proxy
 
 🇬🇧 **English** | 🇷🇺 **[Русский](README.ru.md)**
 
@@ -8,7 +8,7 @@ Universal, zero-dependency **MCP server + cross-client plugin** (Node.js ESM) th
 
 Works across **Antigravity**, **Cursor**, **Claude Code**, **Claude Desktop**, **Windsurf**, **VS Code (Copilot)**, **Cline**, **Roo Code**, and any MCP-compatible client.
 
-> **Real benchmark results:** **−68% to −95% orchestrator tokens** and **−89% tool calls** on large tasks (19–24 files) at **\$0.00** worker cost — full runs, tables, and charts in **[BENCHMARKS.md](BENCHMARKS.md)** (🇷🇺 [BENCHMARKS.ru.md](BENCHMARKS.ru.md)).
+> **Real benchmark results:** **−64% to −95% expensive output tokens** on real projects, **−78.4% payload chars on real Blender MCP (`--proxy`)**, and **−89% tool calls** on large tasks (19–24 files) at **\$0.00** worker cost — full runs, tables, and charts in **[BENCHMARKS.md](BENCHMARKS.md)** (🇷🇺 [BENCHMARKS.ru.md](BENCHMARKS.ru.md)).
 
 ---
 
@@ -54,9 +54,13 @@ After installation, restart your MCP client (in Antigravity, enable **AI-Delegat
   - Never auto-downloads or auto-executes code; completely disabled under `privacy: "local"` or `AI_DELEGATOR_NO_UPDATE_CHECK=1`.
 - **Anti-Miss Review v2.6 (`src/review.mjs`, `src/reports.mjs`):**
   - **Full report persistence (always on):** untruncated worker summaries are saved to `<state dir>/reports/<report_id>.md` (newest 50 kept). Compact output shows `report_id`; truncated summaries point to `delegate_report(report_id="...")`.
-  - **Strong-model spot-check hints (always on):** scans changed files (or all git-tracked source files for `read_only` audits) for money/auth/crypto/exec/fs/sql hotspots and recommends the top 5 files to review directly.
+  - **Strong-model spot-check hints (always on):** scans changed code files (skipping static `.css`/`.html`/`.md`/`.svg` assets to prevent false positives) for money/auth/crypto/exec/fs/sql hotspots and recommends the top 5 files to review directly.
   - **Coverage checklist (opt-in `checklist: true` or custom `string[]`):** asks the worker for a `COVERAGE:` block (`FILES_READ` + `CATEGORY <name>: CHECKED - ...`) and alerts on `COVERAGE GAP` for unread in-scope files or unreported categories.
-  - **Multi-model cross-check (opt-in `cross_check: 2..3`, requires `read_only: true`):** runs the same audit sequentially on distinct models, merges numbered/bulleted findings with `[k/N]` agreement and `[only <model>] (needs review)` tags, saves a merged report, and sums worker tokens. Combine with `checklist: true` for important audits.
+  - **Parallel multi-model cross-check (opt-in `cross_check: 2..3`, requires `read_only: true`):** runs the same audit **in parallel** (`Promise.allSettled`) on distinct models, merges numbered/bulleted findings with `[k/N]` agreement and `[only <model>] (needs review)` tags, saves a merged report, and sums worker tokens. Combine with `checklist: true` for important audits.
+  - **English-Worker Token Saver (`worker_lang: "en"`, default on):** instructs the orchestrator to send `task`/`message` in concise technical English (while replying to the user in their own language, e.g. Russian) and instructs the worker to think & summarize strictly in terse English without touching requested UI/doc languages inside edited files — saving ~30–50% tokens on non-English prompts with 0 ms latency and 0 external APIs (set `worker_lang: "auto"` or `AI_DELEGATOR_WORKER_LANG=auto` to disable).
+  - **Hierarchical Context Compression + Minified Schemas + Turn-Savers:** strips intermediate OpenCode tool-loop narration from compact `Worker Summary` (L1, default `2500` chars) while always preserving the full raw text in `reports/<report_id>.md` (L2 via `delegate_report`); minified MCP `tools/list` schemas cut prompt overhead by ~40% (`AI_DELEGATOR_TOOLSET=minimal` exposes 3 core tools); prints a 3-line tail of `verify_cmd` on `PASS`, auto-inlines small `RISK [HIGH]` patches (`<= 2000` chars), returns truncated untracked file contents via `delegate_diff(mode="untracked", paths=[...])`, runs 1 internal `auto_fix_retries` loop when `verify_cmd` fails, denies wandering global OpenCode `skill` tool by default (`AI_DELEGATOR_ALLOW_WORKER_SKILLS=1` to opt in), and logs persistent `stats.json` savings in `delegate_status`.
+  - **Universal MCP Token Proxy (`--proxy`):** wrap *any* third-party stdio MCP server (`node bin/ai-delegator.mjs --proxy -- <cmd> [args...]`, e.g. Blender, Sculta, Chrome DevTools) to minify its `tools/list` schemas (**−40.3%** on real Blender MCP), optionally filter tools (`--allow`/`--deny`), preserve image/binary blocks untouched, and compress oversized text outputs (**−84.0%** on real Blender docs) with head+tail L1 summaries (keeping tracebacks!) + L2 disk persistence via `proxy_read_output(report_id, grep)`.
+  - **Secure OpenCode MCP Passthrough (`mcp_servers`):** register trusted MCP servers in `<state dir>/mcp-servers.json` (or `AI_DELEGATOR_MCP_SERVERS`), optionally restrict per-project names via `allowedMcpServers` in `.ai-delegator.json`, and pass `mcp_servers: ["blender"]` to `delegate_task` so the worker runs heavy Blender/MCP debug loops at \$0. Untrusted repo `mcpServers` commands are strictly ignored (anti-RCE), and remote MCPs are blocked under `privacy: "local"`.
 
 ---
 

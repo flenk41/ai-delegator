@@ -4,8 +4,16 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { handleJsonRpcMessage, TOOLS } from "../src/mcp.mjs";
-import { extractFailureReason, formatCompactReport, runDelegatedTask, truncateText } from "../src/opencode.mjs";
+import { getActiveTools, handleJsonRpcMessage, TOOLS } from "../src/mcp.mjs";
+import {
+  buildRuntimeOpenCodeConfig,
+  extractFailureReason,
+  formatCompactReport,
+  getDelegatorStatus,
+  parseOpenCodeJsonOutput,
+  runDelegatedTask,
+  truncateText,
+} from "../src/opencode.mjs";
 import {
   gcReports,
   getReport,
@@ -16,10 +24,14 @@ import {
   validateReportId,
 } from "../src/reports.mjs";
 import {
+  buildEnglishWorkerDirective,
+  compressWorkerSummary,
   computeCoverageGaps,
   detectReviewHotspots,
+  hasSignificantNonEnglishText,
   mergeFindings,
   parseCoverageBlock,
+  resolveWorkerLang,
 } from "../src/review.mjs";
 
 function makeTempDir(prefix) {
@@ -484,10 +496,12 @@ test("v2.6 E: tools/list exposes delegate_report and checklist/cross_check param
   assert.ok(taskTool.inputSchema.properties.checklist);
   assert.ok(taskTool.inputSchema.properties.cross_check);
   assert.equal(taskTool.inputSchema.properties.timeout_sec.default, 150);
+  assert.equal(taskTool.inputSchema.properties.worker_lang.default, "en");
   const contTool = TOOLS.find((t) => t.name === "delegate_continue");
   assert.ok(contTool.inputSchema.properties.checklist);
   assert.ok(contTool.inputSchema.properties.cross_check);
   assert.equal(contTool.inputSchema.properties.timeout_sec.default, 150);
+  assert.equal(contTool.inputSchema.properties.worker_lang.default, "en");
 
   const list = await handleJsonRpcMessage({ jsonrpc: "2.0", id: 5, method: "tools/list", params: {} });
   const rpcNames = list.result.tools.map((t) => t.name);
@@ -533,4 +547,185 @@ test("v2.6 review hardening: regex precision, markdown COVERAGE, failure reason,
     "Error: EPERM: operation not permitted, open 'opencode.log'",
   ].join("\n");
   assert.match(extractFailureReason(attention), /EPERM/);
+});
+
+test("v2.6 worker_lang: English directive by default, auto opt-out, and non-English token_tip", async () => {
+  assert.equal(resolveWorkerLang(null, {}), "en");
+  assert.equal(resolveWorkerLang("auto", {}), "auto");
+  assert.equal(resolveWorkerLang(null, { AI_DELEGATOR_WORKER_LANG: "auto" }), "auto");
+  assert.equal(resolveWorkerLang("en", { AI_DELEGATOR_WORKER_LANG: "auto" }), "en");
+  assert.equal(resolveWorkerLang("invalid", {}), "en");
+  assert.match(buildEnglishWorkerDirective(), /concise technical English/i);
+
+  assert.equal(hasSignificantNonEnglishText("Fix float drift in src/money.mjs and run tests"), false);
+  assert.equal(hasSignificantNonEnglishText('Render button label "Оплата" in checkout.mjs with unit tests'), false);
+  assert.equal(hasSignificantNonEnglishText("Исправь все баги в корзине и напиши подробные юнит-тесты для всех модулей"), true);
+
+  const dir = makeTempDir("aidel-v26-lang-");
+  const stateDir = makeTempDir("aidel-v26-lang-st-");
+  const statePath = path.join(stateDir, "rotation-state.json");
+  try {
+    let seenEnPrompt = "";
+    const rEn = await runDelegatedTask({
+      message: "Исправь баги округления в модуле корзины и добавь тесты",
+      cwd: dir,
+      includeDiff: "none",
+      statePath,
+      locksDir: path.join(stateDir, "locks"),
+      snapshotsPath: path.join(stateDir, "snaps.json"),
+      executor: async (_bin, opts) => {
+        seenEnPrompt = opts.message;
+        return mockAttempt({ sessionId: "ses_lang_en", finalText: "Fixed rounding; 5/5 pass." });
+      },
+    });
+    assert.equal(rEn.isError, false);
+    assert.match(seenEnPrompt, /\[WORKER LANGUAGE:/);
+    assert.match(rEn.text, /- \*\*token_tip:\*\* Pass `task` in concise English/);
+
+    let seenAutoPrompt = "";
+    const rAuto = await runDelegatedTask({
+      message: "Исправь баги округления в модуле корзины и добавь тесты",
+      cwd: dir,
+      workerLang: "auto",
+      includeDiff: "none",
+      statePath,
+      locksDir: path.join(stateDir, "locks"),
+      snapshotsPath: path.join(stateDir, "snaps.json"),
+      executor: async (_bin, opts) => {
+        seenAutoPrompt = opts.message;
+        return mockAttempt({ sessionId: "ses_lang_auto", finalText: "Готово." });
+      },
+    });
+    assert.equal(rAuto.isError, false);
+    assert.doesNotMatch(seenAutoPrompt, /\[WORKER LANGUAGE:/);
+    assert.doesNotMatch(rAuto.text, /\*\*token_tip:\*\*/);
+
+    let seenCleanEnPrompt = "";
+    const rClean = await runDelegatedTask({
+      message: "Fix rounding in cartService.mjs and add unit tests",
+      cwd: dir,
+      includeDiff: "none",
+      statePath,
+      locksDir: path.join(stateDir, "locks"),
+      snapshotsPath: path.join(stateDir, "snaps.json"),
+      executor: async (_bin, opts) => {
+        seenCleanEnPrompt = opts.message;
+        return mockAttempt({ sessionId: "ses_lang_clean", finalText: "Fixed; 5/5 pass." });
+      },
+    });
+    assert.match(seenCleanEnPrompt, /\[WORKER LANGUAGE:/);
+    assert.doesNotMatch(rClean.text, /\*\*token_tip:\*\*/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
+test("v2.6 token optimizations: minified schemas, minimal toolset, L1 compression, compact status", async () => {
+  // 1) Minified schema budget (was 7436 chars -> well under 5200 chars) + minimal toolset
+  const fullLen = JSON.stringify(TOOLS).length;
+  assert.ok(fullLen < 5200, `expected minified TOOLS < 5200 chars, got ${fullLen}`);
+  const minTools = getActiveTools({ AI_DELEGATOR_TOOLSET: "minimal" });
+  assert.deepEqual(
+    minTools.map((t) => t.name),
+    ["delegate_task", "delegate_diff", "delegate_rollback"]
+  );
+  await withEnv({ AI_DELEGATOR_TOOLSET: "minimal" }, async () => {
+    const list = await handleJsonRpcMessage({ jsonrpc: "2.0", id: 91, method: "tools/list", params: {} });
+    assert.deepEqual(
+      list.result.tools.map((t) => t.name),
+      ["delegate_task", "delegate_diff", "delegate_rollback"]
+    );
+  });
+
+  // 2) parseOpenCodeJsonOutput tracks postToolText and compressWorkerSummary strips intermediate narration
+  const jsonl = [
+    JSON.stringify({ type: "text", sessionID: "ses_comp", part: { type: "text", text: "I'll start by inspecting the project." } }),
+    JSON.stringify({ type: "tool_use", part: { type: "tool", tool: "read", state: { input: { filePath: "src/a.mjs" } } } }),
+    JSON.stringify({ type: "text", part: { type: "text", text: "Now I have the full picture. Fixing the bug." } }),
+    JSON.stringify({ type: "tool_use", part: { type: "tool", tool: "edit", state: { input: { filePath: "src/a.mjs" } } } }),
+    JSON.stringify({
+      type: "text",
+      part: {
+        type: "text",
+        text: "Fixed float drift in `src/money.mjs` using integer cents and verified all 18 tests pass with 0 failures across money, discount, and checkout.",
+      },
+    }),
+  ].join("\n");
+  const parsed = parseOpenCodeJsonOutput(jsonl);
+  assert.match(parsed.finalText, /I'll start by inspecting/);
+  assert.doesNotMatch(parsed.postToolText, /I'll start by inspecting/);
+  const l1 = compressWorkerSummary(parsed.finalText, { postToolText: parsed.postToolText });
+  assert.doesNotMatch(l1, /I'll start by inspecting/);
+  assert.doesNotMatch(l1, /Now I have the full picture/);
+  assert.match(l1, /Fixed float drift in `src\/money\.mjs`/);
+
+  // Safety fallback: if post-tool text is tiny ("Done."), do NOT lose pre-tool findings
+  const preFindings = "1. [HIGH] SQL injection in userRepo.mjs\n2. [HIGH] Path traversal in fileService.mjs";
+  const safeCompressed = compressWorkerSummary(`${preFindings}\n\nDone.`, { postToolText: "Done." });
+  assert.match(safeCompressed, /SQL injection/);
+  assert.match(safeCompressed, /Path traversal/);
+
+  // 3) Compact delegate_status by default vs verbose: true
+  const tmpDir = makeTempDir("aidel-v26-stat-");
+  try {
+    await withEnv(
+      {
+        AI_DELEGATOR_ROTATION_STATE_FILE: path.join(tmpDir, "rot.json"),
+        AI_DELEGATOR_FALLBACK_MODELS: "opencode/m1-free,opencode/m2-free,opencode/m3-free",
+        AI_DELEGATOR_NO_UPDATE_CHECK: "1",
+      },
+      async () => {
+        const compact = await getDelegatorStatus({ verbose: false });
+        assert.match(compact.text, /- \*\*model_pool:\*\* 3 eligible \(3 READY, 0 COOLDOWN\)/);
+        assert.doesNotMatch(compact.text, /### Model Rotation Pool/);
+
+        const full = await getDelegatorStatus({ verbose: true });
+        assert.match(full.text, /### Model Rotation Pool \(3 eligible\)/);
+        assert.match(full.text, /1\. `opencode\/m1-free` — \*\*READY\*\*/);
+      }
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("v2.6 real-world guardrails: skip CSS/HTML/MD in hotspots and deny worker skill tool by default", () => {
+  const dir = makeTempDir("aidel-v26-guard-");
+  try {
+    fs.writeFileSync(path.join(dir, "styles.css"), ".price, .total { color: red; }\n");
+    fs.writeFileSync(path.join(dir, "index.html"), "<div>Total price &amp; password reset</div>\n");
+    fs.writeFileSync(path.join(dir, "README.md"), "Handles payment, token, and secret config.\n");
+    fs.writeFileSync(path.join(dir, "icon.svg"), "<svg data-price='100'></svg>\n");
+    fs.writeFileSync(path.join(dir, "order.mjs"), "export function calcTotal(price) { return price * 1.1; }\n");
+
+    const spots = detectReviewHotspots(dir, [
+      "styles.css",
+      "index.html",
+      "README.md",
+      "icon.svg",
+      "order.mjs",
+    ]);
+    assert.deepEqual(
+      spots.map((s) => s.file),
+      ["order.mjs"]
+    );
+    assert.deepEqual(spots[0].categories, ["money"]);
+
+    const defCfg = buildRuntimeOpenCodeConfig({ existingConfigContent: "" });
+    assert.equal(defCfg.permission.skill, "deny");
+
+    const allowedCfg = buildRuntimeOpenCodeConfig({
+      allowWorkerSkills: true,
+      existingConfigContent: "",
+    });
+    assert.equal(allowedCfg.permission.skill, undefined);
+
+    const callerCfg = buildRuntimeOpenCodeConfig({
+      existingConfigContent: JSON.stringify({ permission: { skill: "allow" } }),
+    });
+    assert.equal(callerCfg.permission.skill, "allow");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -14,7 +14,8 @@ Use this workflow whenever a task is execution-heavy (many file reads, multi-fil
 ## Step 2: Delegate Safely
 Call `delegate_task`:
 - **`cwd`**: absolute project path (never filesystem root or home dir).
-- **`task`**: goal, relevant paths/symbols, constraints, and verification expectations.
+- **`task`**: goal, relevant paths/symbols, constraints, and verification expectations. **Always formulate `task` / `message` in concise technical English** (translating non-English user requests on the fly) while continuing to reply to the user in their language — English uses ~1.5–2× fewer tokens than Cyrillic/non-ASCII.
+- **`worker_lang`**: defaults to `"en"` (enforces terse English worker reasoning & summary without translating requested UI strings/docs in edited files; set `"auto"` or `AI_DELEGATOR_WORKER_LANG=auto` to disable).
 - **`verify_cmd`**: exact test/build command (e.g. `npm test`) — executed independently after the worker finishes.
 - **`read_only: true`** for codebase audits; **`allowed_paths`** to restrict edit scope; **`worktree: true`** for isolated experimental branches; **`auto_rollback_on_fail: true`** to auto-revert failed/timed-out edits.
 - **`include_diff`**: keep `"stat"` (default) to save tokens.

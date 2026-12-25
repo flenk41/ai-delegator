@@ -2,7 +2,36 @@
 
 🇬🇧 **English** | 🇷🇺 **[Русский](BENCHMARKS.ru.md)**
 
-Real comparative measurements: **Without plugin** (strong model reads & edits files directly) vs **With AI-Delegator** (strong model stays architect/reviewer while free worker `opencode/deepseek-v4.1-flash-free` does heavy execution for **\$0.00** behind the Git Safety Gateway).
+Real comparative measurements: **Without plugin** (strong model reads & edits files directly) vs **With AI-Delegator** (strong model stays architect/reviewer while free OpenCode workers execute for **\$0.00** behind the Git Safety Gateway).
+
+---
+
+## 0. v2.6.1 Live Benchmarks: Real Website A/B & Real Blender MCP (`--proxy`)
+
+![AI-Delegator v2.6.1 Live Benchmark — Real Website A/B and Blender MCP Proxy](assets/v261_benchmark_en.png)
+
+### A. Real-World Website A/B (`Zerno Coffee Shop`: Node ESM REST API + Russian UI + `node:test`, 0 deps)
+Measured in clean isolated **Gemini 4 Neon High** subagent sessions; exact uncached billing tokens extracted directly from `transcript.jsonl`, and all 3 builds verified by an independent live HTTP/API/UI grader (**8/8 PASS**):
+
+| Metric | Direct (No Plugin) | AI-Delegator v2.6.0 (pre-fix) | AI-Delegator v2.6.1 (live) | Impact (v2.6.1 vs Direct) |
+| :--- | ---: | ---: | ---: | ---: |
+| **Expensive output tokens** | 19,583 | 10,129 (−48.3%) | **7,059** | **−64.0%** |
+| **Fresh tokens (`in + out`) — raw** | 61,909 | 82,670 (+33.5%) | 66,255 | +7.0% *(incl. 2 deepseek timeouts)* |
+| **Fresh without 2 timeouts** | 61,909 | ~38,581 | **53,376** *(~30,303 w/o full re-read)* | **−13.8%** *(−51.1%)* |
+| **Free worker tokens (\$0.00)** | — | 106.6K fresh (1.22M total) | **54.0K fresh (143.6K total)** | `opencode/big-pickle`, 125 s |
+| **Live HTTP/API/UI checks** | **8 / 8 PASS** | **8 / 8 PASS** | **8 / 8 PASS** | Parity |
+
+### B. Universal MCP Token Proxy (`--proxy`) on Real Blender MCP (`blender_offline.py`)
+Live stdio traffic comparison (`--max-chars 2500`, 0 errors, full outputs persisted to `reports/` & tracked in `stats.json` telemetry):
+
+| Request | Direct Blender MCP | Through `--proxy` | Reduction |
+| :--- | ---: | ---: | ---: |
+| `tools/list` schemas (`9` → `10` tools) | 9,647 chars | **5,761 chars** | **−40.3%** |
+| `get_python_api_docs("bpy.types.Mesh")` | 20,614 chars | **2,613 chars** | **−87.3%** |
+| `get_python_api_docs("bpy.ops.mesh")` | 3,505 chars | **2,612 chars** | **−25.5%** |
+| `search_api_docs("mesh modifier")` | 30,859 chars | **2,613 chars** | **−91.5%** |
+| `search_manual_docs("geometry nodes")` | 10,286 chars | **2,612 chars** | **−74.6%** |
+| **Total (schemas + 4 calls)** | **74,911 chars** | **16,211 chars** | **−78.4%** (`53.6 KB` saved) |
 
 ---
 
@@ -104,14 +133,15 @@ xychart-beta
 
 ---
 
-## 4. Automated Test & Security Suite (`npm test` — 45/45 PASS)
+## 4. Automated Test & Security Suite (`npm test` — 59/59 PASS)
 
-AI-Delegator underwent **8 iterative adversarial audit rounds** and ships with 45 automated unit, integration, and security hardening tests:
+AI-Delegator underwent **8 iterative adversarial audit rounds** and ships with 59 automated unit, integration, and security hardening tests:
 
 - **Core & MCP (`test/core.test.mjs`):** JSON-RPC 2.0 stdio protocol, JSONL parser, OpenCode binary & npm `.cmd` direct resolution, cross-client installer & migration.
 - **Model Rotation (`test/rotation.test.mjs`):** `priority` & `round-robin`, `retry-after` parsing, false `429` prose guard, `ALL_MODELS_EXHAUSTED`, persistent cooldowns.
 - **Git Safety Gateway & Hardening (`test/git-gateway.test.mjs`, `test/round4..8-hardening.test.mjs`):** binary-safe surgical rollback, staged index preservation, Cyrillic/space paths, `git mv`, unborn HEAD, `headMoved` commit rollback, crash-recovery rollback, RCE `verifyCmd` block, monotonic & fail-closed privacy, fail-closed `allowed_paths`, cross-repo rollback block, TOCTOU lockfile guard, BatBadBut (CVE-2024-27980) & flag-injection defense.
 - **v2.4 / v2.5 (`test/v24-upgrades.test.mjs`, `test/updater.test.mjs`):** content-addressed blob backups (>4 MB) with GC, non-git snapshot/rollback & 50,000-file tracker, runtime `OPENCODE_CONFIG_CONTENT` + `opencode.json` hardening, privacy-safe GitHub update checker (`UPDATE_AVAILABLE`).
+- **v2.6 / v2.6.1 (`test/v26-review.test.mjs`, `test/v26-mcp-proxy-passthrough.test.mjs`):** full report persistence & `delegate_report`, hotspot spot-checks (excluding static `.css`/`.html`/`.md`/`.svg`), coverage checklists, parallel multi-model `cross_check`, `worker_lang: "en"`, L1/L2 context compression, minified schemas + `minimal` toolset, universal MCP `--proxy` (E2E stdio), trusted OpenCode MCP passthrough, turn-savers, `auto_fix_retries`, default `permission.skill: deny`, and persistent `stats.json` telemetry.
 
 ---
 

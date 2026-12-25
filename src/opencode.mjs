@@ -17,7 +17,9 @@ import {
   isDangerousCwd,
   isSecretFilePath,
   loadProjectConfig,
+  loadTrustedMcpRegistry,
   resolvePrivacyProfile,
+  resolveWorkerMcpServers,
 } from "./privacy.mjs";
 import {
   buildModelPool,
@@ -38,16 +40,21 @@ import {
   PACKAGE_ROOT,
   triggerBackgroundUpdateRefresh,
 } from "./updater.mjs";
-import { getReport, makeReportId, saveReport } from "./reports.mjs";
+import { getReport, loadStats, makeReportId, recordStats, saveReport } from "./reports.mjs";
 import {
   buildChecklistPrompt,
+  buildEnglishWorkerDirective,
+  compressWorkerSummary,
   computeCoverageGaps,
   DEFAULT_CHECKLIST_CATEGORIES,
+  DEFAULT_COMPACT_MAX_CHARS,
   detectReviewHotspots,
+  hasSignificantNonEnglishText,
   listSourceFiles,
   mergeFindings,
   normalizeChecklist,
   parseCoverageBlock,
+  resolveWorkerLang,
 } from "./review.mjs";
 
 const ANSI_REGEX =
@@ -400,6 +407,7 @@ export function parseOpenCodeJsonOutput(stdout) {
 
   let sessionId = null;
   const textParts = [];
+  let lastTurnTextParts = [];
   const toolCounts = new Map();
   const readFiles = [];
   const errors = [];
@@ -428,7 +436,10 @@ export function parseOpenCodeJsonOutput(stdout) {
 
     if (evtType === "text" || partType === "text") {
       const txt = part.text ?? evt.text;
-      if (typeof txt === "string" && txt.trim()) textParts.push(txt);
+      if (typeof txt === "string" && txt.trim()) {
+        textParts.push(txt);
+        lastTurnTextParts.push(txt);
+      }
     } else if (
       evtType === "tool_use" ||
       evtType === "tool" ||
@@ -436,6 +447,7 @@ export function parseOpenCodeJsonOutput(stdout) {
       partType === "tool-invocation" ||
       partType === "tool_use"
     ) {
+      lastTurnTextParts = [];
       const toolName = part.tool || part.name || evt.tool || evt.name || "tool";
       toolCounts.set(toolName, (toolCounts.get(toolName) || 0) + 1);
       if (/^read(?:[_-]?file)?$/i.test(String(toolName).trim())) {
@@ -496,12 +508,15 @@ export function parseOpenCodeJsonOutput(stdout) {
 
   const finalText =
     parsedEventCount > 0 ? textParts.join("\n\n").trim() : stripAnsi(stdout).trim();
+  const postToolText =
+    parsedEventCount > 0 ? lastTurnTextParts.join("\n\n").trim() : "";
 
   return {
     parsedJson: parsedEventCount > 0,
     eventCount: parsedEventCount,
     sessionId,
     finalText,
+    postToolText,
     toolCounts: Object.fromEntries(toolCounts.entries()),
     readFiles: [...new Set(readFiles)],
     tokens,
@@ -571,9 +586,43 @@ export async function getGitDiffSummary(cwd, options = {}) {
       g(["ls-files", "--others", "--exclude-standard", ...pathArgs]),
       { cwd: gitCwd, timeoutMs: 15_000 }
     );
+    const list = res.stdout
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (list.length === 0) {
+      return { isGitRepo: true, text: "(no untracked files)" };
+    }
+    if (!Array.isArray(paths) || paths.length === 0) {
+      return { isGitRepo: true, text: truncateText(list.join("\n"), maxChars) };
+    }
+    // When explicit paths are requested in untracked mode, inline safe truncated file contents
+    // so the orchestrator doesn't need an extra read_file roundtrip.
+    const rootAbs = path.resolve(gitCwd);
+    const chunks = [];
+    for (const rel of list.slice(0, 8)) {
+      const full = path.resolve(rootAbs, rel);
+      const relCheck = path.relative(rootAbs, full);
+      if (relCheck.startsWith("..") || path.isAbsolute(relCheck)) continue;
+      try {
+        const st = fs.statSync(full);
+        if (!st.isFile() || st.size > 128 * 1024) {
+          chunks.push(`=== ${rel} (${st.size} bytes, skipped) ===`);
+          continue;
+        }
+        const content = fs.readFileSync(full, "utf8");
+        if (content.includes("\u0000")) {
+          chunks.push(`=== ${rel} (binary, ${st.size} bytes) ===`);
+          continue;
+        }
+        chunks.push(`=== ${rel} ===\n${content}`);
+      } catch {
+        chunks.push(`=== ${rel} (unreadable) ===`);
+      }
+    }
     return {
       isGitRepo: true,
-      text: truncateText(res.stdout.trim() || "(no untracked files)", maxChars),
+      text: truncateText(chunks.join("\n\n") || list.join("\n"), maxChars),
     };
   }
 
@@ -679,6 +728,9 @@ export const RUNTIME_SECRET_BASH_DENIES = {
 export function buildRuntimeOpenCodeConfig({
   privacyProfile = "free",
   readOnly = false,
+  mcpConfig = null,
+  allowWorkerSkills = process.env.AI_DELEGATOR_ALLOW_WORKER_SKILLS === "1" ||
+    process.env.AI_DELEGATOR_ALLOW_WORKER_SKILLS === "true",
   existingConfigContent = process.env.OPENCODE_CONFIG_CONTENT,
 } = {}) {
   let base = {};
@@ -729,9 +781,22 @@ export function buildRuntimeOpenCodeConfig({
     nextPerm.patch = "deny";
   }
 
+  if (!allowWorkerSkills && prevPerm.skill === undefined) {
+    nextPerm.skill = "deny";
+  }
+
+  const nextMcp =
+    mcpConfig && typeof mcpConfig === "object" && Object.keys(mcpConfig).length > 0
+      ? {
+          ...(base.mcp && typeof base.mcp === "object" && !Array.isArray(base.mcp) ? base.mcp : {}),
+          ...mcpConfig,
+        }
+      : base.mcp;
+
   return {
     ...base,
     permission: nextPerm,
+    ...(nextMcp ? { mcp: nextMcp } : {}),
   };
 }
 
@@ -856,6 +921,10 @@ export function formatCompactReport({
   reportId = null,
   hotspots = [],
   coverageLine = null,
+  tokenTip = null,
+  workerMcpNames = [],
+  inlineRiskDiff = null,
+  autoFixNote = null,
   extraAlerts = [],
 }) {
   const lines = [];
@@ -884,10 +953,19 @@ export function formatCompactReport({
   if (coverageLine) {
     lines.push(`- **coverage:** ${coverageLine}`);
   }
+  if (tokenTip) {
+    lines.push(`- **token_tip:** ${tokenTip}`);
+  }
   lines.push(
     `- **status:** backend=\`${backend}\`, exit=${execResult.code}${execResult.timedOut ? " (TIMED OUT)" : ""}, duration=${durationSec}s${retriedStandalone ? ", standalone-fallback" : ""}, privacy=\`${privacyProfile}\``
   );
   if (model) lines.push(`- **model:** \`${model}\``);
+  if (Array.isArray(workerMcpNames) && workerMcpNames.length > 0) {
+    lines.push(`- **worker_mcp:** ${workerMcpNames.map((n) => `\`${n}\``).join(", ")}`);
+  }
+  if (autoFixNote) {
+    lines.push(`- **auto_fix_retry:** ${autoFixNote}`);
+  }
   if (gateEval?.snapshotId && (gateEval.isGit || gateEval.hasSnapshot)) {
     lines.push(
       `- **${gateEval.isGit ? "git_snapshot" : "snapshot_id"}:** \`${gateEval.snapshotId}\` (revert via \`delegate_rollback\`)`
@@ -935,9 +1013,11 @@ export function formatCompactReport({
   }
   if (gateEval?.risks?.length > 0) {
     for (const r of gateEval.risks) {
-      alerts.push(
-        `RISK [${r.level.toUpperCase()}]: ${r.message} — review via delegate_diff`
-      );
+      const hint =
+        inlineRiskDiff && (r.kind === "sensitive_files" || r.kind === "high_risk_paths")
+          ? "patch inlined below"
+          : "review via delegate_diff";
+      alerts.push(`RISK [${r.level.toUpperCase()}]: ${r.message} — ${hint}`);
     }
   }
   if (autoRolledBack) {
@@ -968,6 +1048,15 @@ export function formatCompactReport({
       lines.push("```");
       lines.push(verifyResult.output);
       lines.push("```");
+    } else if (verifyResult.passed && verifyResult.output) {
+      const tail = verifyResult.output
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .slice(-3);
+      if (tail.length > 0) {
+        lines.push(`> ${tail.join(" | ").slice(0, 260)}`);
+      }
     }
   }
 
@@ -984,9 +1073,12 @@ export function formatCompactReport({
   }
 
   if (parsed.finalText) {
+    const compactSummary = compressWorkerSummary(parsed.finalText, {
+      postToolText: parsed.postToolText,
+    });
     lines.push("");
     lines.push("### Worker Summary");
-    lines.push(truncateText(parsed.finalText, maxOutputChars, { reportId }));
+    lines.push(truncateText(compactSummary, maxOutputChars, { reportId }));
   }
   if (Array.isArray(hotspots) && hotspots.length > 0) {
     const spotSection = formatSpotCheckSection(hotspots);
@@ -999,6 +1091,14 @@ export function formatCompactReport({
     lines.push("");
     lines.push("### Stderr");
     lines.push(truncateText(stripAnsi(execResult.stderr), 2000));
+  }
+
+  if (inlineRiskDiff) {
+    lines.push("");
+    lines.push("### Inline High-Risk Diff");
+    lines.push("```diff");
+    lines.push(inlineRiskDiff);
+    lines.push("```");
   }
 
   if (includeDiff !== "none") {
@@ -1121,6 +1221,7 @@ async function executeSingleAttempt(
           buildRuntimeOpenCodeConfig({
             privacyProfile: runOpts.privacyProfile || "free",
             readOnly: Boolean(runOpts.readOnly),
+            mcpConfig: runOpts.mcpConfig || null,
           })
         ),
       };
@@ -1230,14 +1331,8 @@ async function runCrossCheckTask({
   const runs = [];
   const failures = [];
   const usedModels = new Set();
-  const maxAttempts = Math.max(requestedModels, planned.length);
-  let idx = 0;
-  let attempts = 0;
-  while (runs.length < requestedModels && attempts < maxAttempts && idx < planned.length) {
-    attempts += 1;
-    const candidate = planned[idx];
-    idx += 1;
-    if (usedModels.has(candidate)) continue;
+
+  const runCandidate = async (candidate, peersToExclude) => {
     const res = await runDelegatedTask({
       ...options,
       crossCheck: 1,
@@ -1247,11 +1342,17 @@ async function runCrossCheckTask({
       sessionId: undefined,
       fork: false,
       allowFallback: options.allowFallback ?? true,
-      excludeModels: Array.from(usedModels),
+      excludeModels: peersToExclude,
     });
+    return { candidate, res };
+  };
+
+  const recordOutcome = ({ candidate, res }) => {
     const actualModel = res?.model || candidate;
+    usedModels.add(candidate);
     usedModels.add(actualModel);
     if (res && res.reportId && !res.isError) {
+      if (runs.some((r) => r.model === actualModel)) return;
       runs.push({
         model: actualModel,
         text: res.workerSummary || "",
@@ -1268,6 +1369,37 @@ async function runCrossCheckTask({
     } else {
       failures.push({ model: actualModel, reason: extractFailureReason(res?.text) });
     }
+  };
+
+  // Phase 1: run initial batch of distinct candidates in parallel (read_only=true => 2x-3x faster!)
+  const initialBatch = planned.slice(0, requestedModels);
+  const settled = await Promise.allSettled(
+    initialBatch.map((cand) =>
+      runCandidate(
+        cand,
+        initialBatch.filter((other) => other !== cand)
+      )
+    )
+  );
+  for (let i = 0; i < settled.length; i += 1) {
+    const s = settled[i];
+    if (s.status === "fulfilled") {
+      recordOutcome(s.value);
+    } else {
+      const cand = initialBatch[i];
+      usedModels.add(cand);
+      failures.push({ model: cand, reason: String(s.reason?.message || s.reason || "run failed").slice(0, 160) });
+    }
+  }
+
+  // Phase 2: backfill sequentially if any initial candidate failed and spare models remain
+  let idx = initialBatch.length;
+  while (runs.length < requestedModels && idx < planned.length) {
+    const candidate = planned[idx];
+    idx += 1;
+    if (usedModels.has(candidate)) continue;
+    const outcome = await runCandidate(candidate, Array.from(usedModels));
+    recordOutcome(outcome);
   }
 
   if (runs.length === 0) {
@@ -1425,7 +1557,7 @@ export async function runDelegatedTask(options) {
       process.env.OPENCODE_STANDALONE === "1" ||
       process.env.OPENCODE_STANDALONE === "true",
     includeDiff = "stat",
-    maxOutputChars = 4000,
+    maxOutputChars = DEFAULT_COMPACT_MAX_CHARS,
     timeoutSec = 150,
     allowFallback = true,
     maxRotations = Number(
@@ -1445,6 +1577,9 @@ export async function runDelegatedTask(options) {
     discoveredFreeModels: injectedFreeModels,
     checklist = false,
     crossCheck = 1,
+    workerLang = null,
+    mcpServers = undefined,
+    autoFixRetries = 1,
     excludeModels = [],
   } = options;
 
@@ -1557,6 +1692,22 @@ export async function runDelegatedTask(options) {
     securityNotices.push(
       "Ignored `verifyCmd` in project config for security (pass `verify_cmd` explicitly instead)."
     );
+  }
+  if (projectConfig._ignoredMcpServers) {
+    securityNotices.push(
+      "Ignored untrusted `mcpServers`/`mcp` definitions in project config (define MCP commands only in your trusted user mcp-servers.json and reference names via `allowedMcpServers`)."
+    );
+  }
+
+  const trustedMcp = loadTrustedMcpRegistry({ statePath });
+  const resolvedMcp = resolveWorkerMcpServers({
+    requestedNames: mcpServers,
+    projectAllowedNames: projectConfig.allowedMcpServers,
+    registry: trustedMcp.servers,
+    privacyProfile,
+  });
+  for (const notice of resolvedMcp.blockedNotices) {
+    securityNotices.push(notice);
   }
   const effectiveWorktree =
     requestedWorktree !== undefined
@@ -1711,7 +1862,16 @@ export async function runDelegatedTask(options) {
       );
     }
 
+    const effectiveWorkerLang = resolveWorkerLang(workerLang);
+    const tokenTip =
+      effectiveWorkerLang === "en" && hasSignificantNonEnglishText(message)
+        ? 'Pass `task` in concise English to save ~30-50% orchestrator tokens (reply to the user in their language; set `worker_lang: "auto"` to disable).'
+        : null;
+
     const guardLines = [];
+    if (effectiveWorkerLang === "en") {
+      guardLines.push(buildEnglishWorkerDirective());
+    }
     if (readOnly) {
       guardLines.push(
         "[READ-ONLY AUDIT — DO NOT MODIFY, CREATE, OR DELETE ANY FILES]"
@@ -1759,6 +1919,7 @@ export async function runDelegatedTask(options) {
           standalone,
           privacyProfile,
           readOnly,
+          mcpConfig: resolvedMcp.mcpConfig,
         },
         cwd,
         timeoutSec,
@@ -1849,7 +2010,7 @@ export async function runDelegatedTask(options) {
       };
     }
 
-    const gateEval = preGate
+    let gateEval = preGate
       ? {
           ...(await evaluatePostRunGate(preGate, {
             readOnly,
@@ -1877,6 +2038,103 @@ export async function runDelegatedTask(options) {
       verifyResult = await runVerifyCommand(effectiveVerifyCmd, inspectCwd);
     }
 
+    // Internal auto-fix retry on verify_cmd failure (avoids burning an orchestrator turn on minor typos/test fixes)
+    const safeAutoFixRetries = Number.isFinite(Number(autoFixRetries))
+      ? Math.max(0, Math.min(2, Math.trunc(Number(autoFixRetries))))
+      : 1;
+    let autoFixNote = null;
+    let autoFixSavedTurns = 0;
+    let remainingBudgetSec = Math.max(0, (Number(timeoutSec) || 150) - (finalAttempt.execResult.durationMs || 0) / 1000);
+    let retriesDone = 0;
+    while (
+      effectiveVerifyCmd &&
+      verifyResult &&
+      !verifyResult.passed &&
+      !readOnly &&
+      !autoRollbackOnFail &&
+      !finalAttempt.execResult.timedOut &&
+      finalAttempt.parsed.sessionId &&
+      retriesDone < safeAutoFixRetries &&
+      remainingBudgetSec >= 20
+    ) {
+      retriesDone += 1;
+      const fixMsg = [
+        effectiveWorkerLang === "en" ? buildEnglishWorkerDirective() : "",
+        `[AUTO-FIX RETRY ${retriesDone}/${safeAutoFixRetries}] Verification command \`${effectiveVerifyCmd}\` failed (exit=${verifyResult.code}). Fix the root cause without weakening tests and re-verify:`,
+        "```",
+        verifyResult.output || "(no output)",
+        "```",
+      ]
+        .filter(Boolean)
+        .join("\n");
+      const retryAttempt = await executor(
+        resolved.path,
+        {
+          message: fixMsg,
+          sessionId: finalAttempt.parsed.sessionId,
+          fork: false,
+          model: finalModel,
+          agent,
+          files: [],
+          title,
+          worktree: undefined,
+          archived,
+          autoApprove,
+          standalone,
+          privacyProfile,
+          readOnly: false,
+          mcpConfig: resolvedMcp.mcpConfig,
+        },
+        inspectCwd,
+        Math.max(20, Math.floor(remainingBudgetSec)),
+        onProgress
+      );
+      remainingBudgetSec -= (retryAttempt.execResult.durationMs || 0) / 1000;
+      const prevTokens = finalAttempt.parsed.tokens || {};
+      const nextTokens = retryAttempt.parsed.tokens || {};
+      const mergedTokens = {
+        input: Number(prevTokens.input || 0) + Number(nextTokens.input || 0),
+        output: Number(prevTokens.output || 0) + Number(nextTokens.output || 0),
+        reasoning: Number(prevTokens.reasoning || 0) + Number(nextTokens.reasoning || 0),
+        cacheRead: Number(prevTokens.cacheRead || 0) + Number(nextTokens.cacheRead || 0),
+        cacheWrite: Number(prevTokens.cacheWrite || 0) + Number(nextTokens.cacheWrite || 0),
+      };
+      finalAttempt = {
+        ...retryAttempt,
+        execResult: {
+          ...retryAttempt.execResult,
+          durationMs:
+            Number(finalAttempt.execResult.durationMs || 0) +
+            Number(retryAttempt.execResult.durationMs || 0),
+        },
+        parsed: {
+          ...retryAttempt.parsed,
+          sessionId: retryAttempt.parsed.sessionId || finalAttempt.parsed.sessionId,
+          tokens: mergedTokens,
+          totalCost:
+            Number(finalAttempt.parsed.totalCost || 0) +
+            Number(retryAttempt.parsed.totalCost || 0),
+        },
+      };
+      if (preGate) {
+        gateEval = {
+          ...(await evaluatePostRunGate(preGate, {
+            readOnly,
+            allowedPaths: effectiveAllowedPaths,
+          })),
+          hasSnapshot: preGate.mode === "snapshot",
+        };
+      }
+      verifyResult = await runVerifyCommand(effectiveVerifyCmd, inspectCwd);
+      if (verifyResult.passed) {
+        autoFixSavedTurns += 1;
+        autoFixNote = `${retriesDone}/${safeAutoFixRetries} (verify PASS — saved orchestrator fix turn)`;
+        break;
+      } else {
+        autoFixNote = `${retriesDone}/${safeAutoFixRetries} (still FAIL)`;
+      }
+    }
+
     let autoRolledBack = null;
     const workerFailedWithEdits =
       (finalAttempt.execResult.timedOut || finalAttempt.execResult.code !== 0) &&
@@ -1901,12 +2159,35 @@ export async function runDelegatedTask(options) {
     }
 
     let gitDiffText = null;
+    let inlineRiskDiff = null;
     if (includeDiff !== "none" && (!gateEval || gateEval.isGit)) {
       const diffRes = await getGitDiffSummary(inspectCwd, {
         mode: includeDiff === "patch" ? "patch" : "stat",
         maxChars: includeDiff === "patch" ? Math.min(maxOutputChars, 6000) : 2500,
       });
       if (diffRes.isGitRepo) gitDiffText = diffRes.text;
+
+      // Auto-inline small RISK [HIGH] patches when include_diff="stat" to save an extra delegate_diff turn
+      if (
+        includeDiff === "stat" &&
+        Array.isArray(gateEval?.highRiskFiles) &&
+        gateEval.highRiskFiles.length > 0
+      ) {
+        const riskRes = await getGitDiffSummary(inspectCwd, {
+          mode: "patch",
+          paths: gateEval.highRiskFiles.slice(0, 4),
+          maxChars: 2200,
+        });
+        if (
+          riskRes.isGitRepo &&
+          riskRes.text &&
+          riskRes.text !== "(no working tree changes)" &&
+          riskRes.text.length <= 2000 &&
+          !riskRes.text.includes("... [truncated")
+        ) {
+          inlineRiskDiff = riskRes.text;
+        }
+      }
     }
 
     const cachedUpdate = getCachedUpdateNotice({ privacyProfile });
@@ -2000,8 +2281,31 @@ export async function runDelegatedTask(options) {
       reportId,
       hotspots,
       coverageLine,
+      tokenTip,
+      workerMcpNames: resolvedMcp.activeNames,
+      inlineRiskDiff,
+      autoFixNote,
       extraAlerts: coverageAlerts,
     });
+
+    // Record lightweight persistent telemetry in <stateDir>/stats.json
+    const rawLen = String(finalAttempt.parsed.finalText || "").length;
+    const compactLen = compressWorkerSummary(finalAttempt.parsed.finalText || "", {
+      postToolText: finalAttempt.parsed.postToolText,
+    }).length;
+    const savedChars = Math.max(0, rawLen - Math.min(compactLen, maxOutputChars));
+    recordStats(
+      {
+        runs: 1,
+        workerInputTokens: finalAttempt.parsed.tokens?.input || 0,
+        workerOutputTokens: finalAttempt.parsed.tokens?.output || 0,
+        workerCacheTokens: finalAttempt.parsed.tokens?.cacheRead || 0,
+        compressedCharsSaved: savedChars,
+        autoFixSavedTurns,
+      },
+      { statePath }
+    );
+
     return {
       ...formatted,
       reportId,
@@ -2058,6 +2362,7 @@ export async function listWorkerModels(filter) {
 export async function getDelegatorStatus({
   resetCooldowns = false,
   checkUpdates = false,
+  verbose = false,
 } = {}) {
   const statePath = getRotationStatePath();
   if (resetCooldowns) resetRotationCooldowns(statePath);
@@ -2068,11 +2373,29 @@ export async function getDelegatorStatus({
     `## AI-Delegator Status (v2.6 — Anti-Miss Review)`,
     `- **platform:** ${process.platform} (${process.arch}) | **node:** ${process.version}`,
     `- **backend:** \`opencode\` | **binary:** ${resolved.path ? `\`${resolved.path}\` (${resolved.source})` : `NOT FOUND (${resolved.error})`}`,
-    `- **privacy_profile:** \`${privacyProfile}\` | **rotation_strategy:** \`${getRotationStrategy()}\``,
+    `- **privacy_profile:** \`${privacyProfile}\` | **rotation_strategy:** \`${getRotationStrategy()}\` | **worker_lang:** \`${resolveWorkerLang()}\``,
     `- **rotation_state_file:** \`${statePath}\``,
     `- **reports_dir:** \`${path.join(path.dirname(statePath), "reports")}\``,
     `- **git_snapshots_file:** \`${getSnapshotsPath()}\``,
   ];
+
+  const trustedMcp = loadTrustedMcpRegistry({ statePath });
+  const mcpNames = Object.keys(trustedMcp.servers);
+  if (mcpNames.length > 0) {
+    lines.push(`- **trusted_mcp_registry:** ${mcpNames.length} (${mcpNames.map((n) => `\`${n}\``).join(", ")})`);
+  } else if (verbose) {
+    lines.push(`- **trusted_mcp_registry:** none (\`${trustedMcp.filePath}\`)`);
+  }
+
+  const stats = loadStats({ statePath });
+  if (stats.runs > 0 || stats.proxyCalls > 0) {
+    const totalW = stats.workerInputTokens + stats.workerOutputTokens + stats.workerCacheTokens;
+    const wFmt = totalW >= 1_000_000 ? `${(totalW / 1_000_000).toFixed(2)}M` : `${Math.round(totalW / 1000)}K`;
+    const kb = (stats.compressedCharsSaved / 1024).toFixed(1);
+    lines.push(
+      `- **telemetry:** ${stats.runs} runs, ${wFmt} worker tokens offloaded, ${kb} KB compressed (${stats.proxyCalls} proxy calls), ${stats.autoFixSavedTurns} auto-fix turns saved`
+    );
+  }
 
   if (resetCooldowns) lines.push(`- **cooldowns_reset:** yes`);
 
@@ -2132,20 +2455,42 @@ export async function getDelegatorStatus({
   const now = Date.now();
 
   if (pool.length > 0) {
-    lines.push("");
-    lines.push(`### Model Rotation Pool (${pool.length} eligible)`);
-    for (let i = 0; i < pool.length; i += 1) {
-      const m = pool[i];
-      const cd = state.cooldowns[m];
-      const st = state.stats[m];
-      const runs = st?.runs ? `, runs=${st.runs}` : "";
-      if (cd && cd.cooldownUntil > now) {
-        const rem = formatDurationShort(cd.cooldownUntil - now);
-        lines.push(
-          `${i + 1}. \`${m}\` — **COOLDOWN** (${rem} left, hits=${cd.hits || 1}${runs})`
-        );
-      } else {
-        lines.push(`${i + 1}. \`${m}\` — **READY**${runs}`);
+    if (verbose) {
+      lines.push("");
+      lines.push(`### Model Rotation Pool (${pool.length} eligible)`);
+      for (let i = 0; i < pool.length; i += 1) {
+        const m = pool[i];
+        const cd = state.cooldowns[m];
+        const st = state.stats[m];
+        const runs = st?.runs ? `, runs=${st.runs}` : "";
+        if (cd && cd.cooldownUntil > now) {
+          const rem = formatDurationShort(cd.cooldownUntil - now);
+          lines.push(
+            `${i + 1}. \`${m}\` — **COOLDOWN** (${rem} left, hits=${cd.hits || 1}${runs})`
+          );
+        } else {
+          lines.push(`${i + 1}. \`${m}\` — **READY**${runs}`);
+        }
+      }
+    } else {
+      const coolingItems = [];
+      let nextReady = null;
+      for (const m of pool) {
+        const cd = state.cooldowns[m];
+        if (cd && cd.cooldownUntil > now) {
+          coolingItems.push(`\`${m}\` (${formatDurationShort(cd.cooldownUntil - now)})`);
+        } else if (!nextReady) {
+          nextReady = m;
+        }
+      }
+      const readyCount = pool.length - coolingItems.length;
+      lines.push(
+        `- **model_pool:** ${pool.length} eligible (${readyCount} READY, ${coolingItems.length} COOLDOWN)${
+          nextReady ? `, next=\`${nextReady}\`` : ""
+        } (pass \`verbose: true\` for full list)`
+      );
+      if (coolingItems.length > 0) {
+        lines.push(`- **cooling:** ${coolingItems.join(", ")}`);
       }
     }
   }

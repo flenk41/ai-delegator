@@ -208,3 +208,62 @@ export function getReport({
       : "";
   return { isError: false, text: `${slice}${footer}` };
 }
+
+export function getStatsPath({ statePath = getRotationStatePath() } = {}) {
+  return path.join(path.dirname(statePath), "stats.json");
+}
+
+const EMPTY_STATS = {
+  runs: 0,
+  workerInputTokens: 0,
+  workerOutputTokens: 0,
+  workerCacheTokens: 0,
+  compressedCharsSaved: 0,
+  proxyCalls: 0,
+  autoFixSavedTurns: 0,
+};
+
+export function loadStats({ statePath = getRotationStatePath() } = {}) {
+  const p = getStatsPath({ statePath });
+  try {
+    if (!fs.existsSync(p)) return { ...EMPTY_STATS };
+    const raw = fs.readFileSync(p, "utf8").replace(/^\uFEFF/, "").trim();
+    if (!raw) return { ...EMPTY_STATS };
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return { ...EMPTY_STATS };
+    return {
+      runs: Number(parsed.runs) || 0,
+      workerInputTokens: Number(parsed.workerInputTokens) || 0,
+      workerOutputTokens: Number(parsed.workerOutputTokens) || 0,
+      workerCacheTokens: Number(parsed.workerCacheTokens) || 0,
+      compressedCharsSaved: Number(parsed.compressedCharsSaved) || 0,
+      proxyCalls: Number(parsed.proxyCalls) || 0,
+      autoFixSavedTurns: Number(parsed.autoFixSavedTurns) || 0,
+    };
+  } catch {
+    return { ...EMPTY_STATS };
+  }
+}
+
+export function recordStats(delta = {}, { statePath = getRotationStatePath() } = {}) {
+  try {
+    const cur = loadStats({ statePath });
+    for (const k of Object.keys(EMPTY_STATS)) {
+      const inc = Number(delta[k]);
+      if (Number.isFinite(inc) && inc > 0) cur[k] += inc;
+    }
+    const p = getStatsPath({ statePath });
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    const tmp = `${p}.${process.pid}.${Math.random().toString(16).slice(2, 8)}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(cur, null, 2), "utf8");
+    try {
+      fs.renameSync(tmp, p);
+    } catch {
+      fs.writeFileSync(p, JSON.stringify(cur, null, 2), "utf8");
+      try { fs.rmSync(tmp, { force: true }); } catch {}
+    }
+    return cur;
+  } catch {
+    return null;
+  }
+}

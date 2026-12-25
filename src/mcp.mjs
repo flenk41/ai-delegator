@@ -11,7 +11,7 @@ import {
 
 const SERVER_INFO = {
   name: "ai-delegator",
-  version: "2.6.0",
+  version: "2.6.1",
 };
 
 const SUPPORTED_PROTOCOLS = new Set([
@@ -20,121 +20,86 @@ const SUPPORTED_PROTOCOLS = new Set([
   "2025-06-18",
 ]);
 
+export const MINIMAL_TOOL_NAMES = new Set([
+  "delegate_task",
+  "delegate_diff",
+  "delegate_rollback",
+]);
+
 export const TOOLS = [
   {
     name: "delegate_task",
     description:
-      "Delegate multi-file coding, refactoring, tests, or large repo audits to a worker CLI (OpenCode) through the Git Safety Gateway (snapshot/rollback, risk alerts, optional verify_cmd & privacy profile). Returns compact summary + git diff --stat.",
+      "Delegate coding/tests/audits to OpenCode via Git Safety Gateway. Returns compact summary + diff stat.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
       required: ["task", "cwd"],
       properties: {
-        task: { type: "string", description: "Self-contained goal, paths, constraints, and checks." },
-        cwd: { type: "string", description: "Absolute repo/working directory path." },
-        backend: { type: "string", enum: ["opencode"], default: "opencode", description: "Worker backend." },
-        model: { type: "string", description: "Optional provider/model override." },
-        agent: { type: "string", description: "Optional worker agent name." },
-        files: { type: "array", items: { type: "string" }, description: "Files to attach (--file)." },
-        title: { type: "string", description: "Short session title." },
-        git_gate: {
-          type: "string",
-          enum: ["snapshot", "worktree", "direct"],
-          default: "snapshot",
-          description: "snapshot (auto rollback point), worktree (isolated branch), or direct.",
-        },
-        worktree: { oneOf: [{ type: "boolean" }, { type: "string" }], description: "Isolated git worktree." },
-        read_only: { type: "boolean", default: false, description: "Flag any file changes as a gate violation." },
-        allowed_paths: { type: "array", items: { type: "string" }, description: "Allowed relative path prefixes." },
-        verify_cmd: { type: "string", description: "Shell command run independently after worker finishes." },
-        auto_rollback_on_fail: { type: "boolean", default: false, description: "Auto-revert git snapshot if verify_cmd or gate fails." },
-        privacy: { type: "string", enum: ["free", "private", "local"], description: "Model privacy profile." },
-        include_diff: { type: "string", enum: ["stat", "patch", "none"], default: "stat" },
-        max_output_chars: { type: "integer", minimum: 500, maximum: 20000, default: 4000 },
-        timeout_sec: {
-          type: "integer",
-          minimum: 10,
-          maximum: 1800,
-          default: 150,
-          description: "Per-run timeout in seconds (default 150s to stay safely under 180s MCP client call timeouts).",
-        },
-        archived: { type: "boolean", default: true },
-        auto_approve: { type: "boolean", default: true },
-        standalone: { type: "boolean", default: false },
-        allow_fallback: { type: "boolean", default: true },
-        checklist: {
-          oneOf: [
-            { type: "boolean" },
-            { type: "array", items: { type: "string" } },
-          ],
-          default: false,
-          description:
-            "Opt-in coverage checklist: true => default security/bug categories, or custom string[] categories. Appends COVERAGE requirements to worker prompt and reports coverage gaps.",
-        },
-        cross_check: {
-          type: "integer",
-          minimum: 1,
-          maximum: 3,
-          default: 1,
-          description:
-            "Opt-in multi-model audit (1 = off; 2 or 3 runs the same read_only task on distinct models, merges findings, saves merged report). Requires read_only=true.",
-        },
+        task: { type: "string", description: "Goal, paths, checks (concise EN; reply to user in their lang)." },
+        cwd: { type: "string", description: "Abs project dir." },
+        backend: { type: "string", enum: ["opencode"] },
+        model: { type: "string" },
+        agent: { type: "string" },
+        files: { type: "array", items: { type: "string" } },
+        title: { type: "string" },
+        git_gate: { type: "string", enum: ["snapshot", "worktree", "direct"] },
+        worktree: { oneOf: [{ type: "boolean" }, { type: "string" }] },
+        read_only: { type: "boolean" },
+        allowed_paths: { type: "array", items: { type: "string" } },
+        verify_cmd: { type: "string", description: "Post-run verify cmd." },
+        auto_rollback_on_fail: { type: "boolean" },
+        privacy: { type: "string", enum: ["free", "private", "local"] },
+        include_diff: { type: "string", enum: ["stat", "patch", "none"] },
+        max_output_chars: { type: "integer", minimum: 500, maximum: 20000, default: 2500 },
+        timeout_sec: { type: "integer", minimum: 10, maximum: 1800, default: 150 },
+        archived: { type: "boolean" },
+        auto_approve: { type: "boolean" },
+        standalone: { type: "boolean" },
+        allow_fallback: { type: "boolean" },
+        checklist: { oneOf: [{ type: "boolean" }, { type: "array", items: { type: "string" } }], description: "Coverage checklist (true or string[])." },
+        cross_check: { type: "integer", minimum: 1, maximum: 3, description: "2-3 models (read_only=true)." },
+        worker_lang: { type: "string", enum: ["en", "auto"], default: "en", description: "'en'=terse EN; 'auto'=off." },
+        mcp_servers: { type: "array", items: { type: "string" }, description: "Trusted MCP names for worker." },
+        auto_fix_retries: { type: "integer", minimum: 0, maximum: 2, default: 1, description: "Auto-retry verify_cmd fails on same worker." },
       },
     },
   },
   {
     name: "delegate_continue",
-    description:
-      "Continue an existing worker session by session_id for review fixes or follow-up steps.",
+    description: "Continue worker session by session_id.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
       required: ["session_id", "message", "cwd"],
       properties: {
         session_id: { type: "string" },
-        message: { type: "string" },
+        message: { type: "string", description: "Concise EN follow-up." },
         cwd: { type: "string" },
-        backend: { type: "string", enum: ["opencode"], default: "opencode" },
+        backend: { type: "string", enum: ["opencode"] },
         model: { type: "string" },
-        fork: { type: "boolean", default: false },
-        git_gate: { type: "string", enum: ["snapshot", "worktree", "direct"], default: "snapshot" },
-        read_only: { type: "boolean", default: false },
+        fork: { type: "boolean" },
+        git_gate: { type: "string", enum: ["snapshot", "worktree", "direct"] },
+        read_only: { type: "boolean" },
         allowed_paths: { type: "array", items: { type: "string" } },
         verify_cmd: { type: "string" },
-        auto_rollback_on_fail: { type: "boolean", default: false },
+        auto_rollback_on_fail: { type: "boolean" },
         privacy: { type: "string", enum: ["free", "private", "local"] },
-        include_diff: { type: "string", enum: ["stat", "patch", "none"], default: "stat" },
-        max_output_chars: { type: "integer", minimum: 500, maximum: 20000, default: 4000 },
-        timeout_sec: {
-          type: "integer",
-          minimum: 10,
-          maximum: 1800,
-          default: 150,
-          description: "Per-run timeout in seconds (default 150s to stay safely under 180s MCP client call timeouts).",
-        },
-        allow_fallback: { type: "boolean", default: true },
-        checklist: {
-          oneOf: [
-            { type: "boolean" },
-            { type: "array", items: { type: "string" } },
-          ],
-          default: false,
-          description: "Opt-in coverage checklist (true => default categories, or custom string[]).",
-        },
-        cross_check: {
-          type: "integer",
-          minimum: 1,
-          maximum: 3,
-          default: 1,
-          description: "Opt-in multi-model cross-check (1 = off, 2-3 models; requires read_only=true).",
-        },
+        include_diff: { type: "string", enum: ["stat", "patch", "none"] },
+        max_output_chars: { type: "integer", minimum: 500, maximum: 20000, default: 2500 },
+        timeout_sec: { type: "integer", minimum: 10, maximum: 1800, default: 150 },
+        allow_fallback: { type: "boolean" },
+        checklist: { oneOf: [{ type: "boolean" }, { type: "array", items: { type: "string" } }] },
+        cross_check: { type: "integer", minimum: 1, maximum: 3 },
+        worker_lang: { type: "string", enum: ["en", "auto"], default: "en" },
+        mcp_servers: { type: "array", items: { type: "string" } },
+        auto_fix_retries: { type: "integer", minimum: 0, maximum: 2, default: 1 },
       },
     },
   },
   {
     name: "delegate_diff",
-    description:
-      "Inspect token-budgeted git diff (stat, patch, or untracked) for specific files after delegation.",
+    description: "Token-budgeted git diff (stat/patch/untracked).",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -142,28 +107,27 @@ export const TOOLS = [
       properties: {
         cwd: { type: "string" },
         paths: { type: "array", items: { type: "string" } },
-        mode: { type: "string", enum: ["stat", "patch", "untracked"], default: "patch" },
+        mode: { type: "string", enum: ["stat", "patch", "untracked"] },
         max_chars: { type: "integer", minimum: 500, maximum: 30000, default: 6000 },
       },
     },
   },
   {
     name: "delegate_rollback",
-    description:
-      "Surgically revert changes from a delegated run back to its Gateway snapshot (works in both git repos and non-git folders; binary-safe; preserves user's prior staged/dirty edits and large blobs).",
+    description: "Revert run to Gateway snapshot (git & non-git, binary-safe).",
     inputSchema: {
       type: "object",
       additionalProperties: false,
       required: ["cwd"],
       properties: {
-        cwd: { type: "string", description: "Absolute repo or working directory path." },
-        snapshot_id: { type: "string", description: "Snapshot ID from delegate_task (defaults to latest)." },
+        cwd: { type: "string" },
+        snapshot_id: { type: "string" },
       },
     },
   },
   {
     name: "delegate_models",
-    description: "List available worker models with optional substring filter.",
+    description: "List worker models (optional substring filter).",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -174,34 +138,41 @@ export const TOOLS = [
   },
   {
     name: "delegate_status",
-    description:
-      "Check worker backend, binary, privacy profile, GitHub updates, rotation pool, and cooldowns. Set reset_cooldowns=true to clear cooldowns or check_updates=true to force a GitHub version check.",
+    description: "Backend, privacy, pool summary, cooldowns, updates.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
       properties: {
-        reset_cooldowns: { type: "boolean", default: false },
-        check_updates: { type: "boolean", default: false },
+        reset_cooldowns: { type: "boolean" },
+        check_updates: { type: "boolean" },
+        verbose: { type: "boolean", description: "Full model pool." },
       },
     },
   },
   {
     name: "delegate_report",
-    description:
-      "Read the full untruncated worker summary saved for a delegation run (or cross-check merged report) by report_id, with optional offset, max_chars, and case-insensitive grep.",
+    description: "Read full saved report by report_id (offset, max_chars, grep).",
     inputSchema: {
       type: "object",
       additionalProperties: false,
       required: ["report_id"],
       properties: {
-        report_id: { type: "string", description: "Report ID shown as report_id in compact results." },
-        offset: { type: "integer", minimum: 0, default: 0, description: "Character offset into the report." },
+        report_id: { type: "string" },
+        offset: { type: "integer", minimum: 0 },
         max_chars: { type: "integer", minimum: 500, maximum: 20000, default: 4000 },
-        grep: { type: "string", description: "Optional case-insensitive substring filter (returns only matching lines)." },
+        grep: { type: "string" },
       },
     },
   },
 ];
+
+export function getActiveTools(env = process.env) {
+  const mode = String(env?.AI_DELEGATOR_TOOLSET || "full").trim().toLowerCase();
+  if (mode === "minimal") {
+    return TOOLS.filter((t) => MINIMAL_TOOL_NAMES.has(t.name));
+  }
+  return TOOLS;
+}
 
 export const PROMPTS = [
   {
@@ -231,7 +202,7 @@ async function handleToolCall(name, args = {}, { onProgress = null } = {}) {
         autoRollbackOnFail: Boolean(args.auto_rollback_on_fail),
         privacy: args.privacy,
         includeDiff: args.include_diff ?? "stat",
-        maxOutputChars: args.max_output_chars ?? 4000,
+        maxOutputChars: args.max_output_chars ?? 2500,
         timeoutSec: args.timeout_sec ?? 150,
         archived: args.archived ?? true,
         autoApprove: args.auto_approve ?? true,
@@ -239,6 +210,9 @@ async function handleToolCall(name, args = {}, { onProgress = null } = {}) {
         allowFallback: args.allow_fallback ?? true,
         checklist: args.checklist ?? false,
         crossCheck: args.cross_check ?? 1,
+        workerLang: args.worker_lang,
+        mcpServers: args.mcp_servers,
+        autoFixRetries: args.auto_fix_retries,
         onProgress,
       });
 
@@ -257,11 +231,14 @@ async function handleToolCall(name, args = {}, { onProgress = null } = {}) {
         autoRollbackOnFail: Boolean(args.auto_rollback_on_fail),
         privacy: args.privacy,
         includeDiff: args.include_diff ?? "stat",
-        maxOutputChars: args.max_output_chars ?? 4000,
+        maxOutputChars: args.max_output_chars ?? 2500,
         timeoutSec: args.timeout_sec ?? 150,
         allowFallback: args.allow_fallback ?? true,
         checklist: args.checklist ?? false,
         crossCheck: args.cross_check ?? 1,
+        workerLang: args.worker_lang,
+        mcpServers: args.mcp_servers,
+        autoFixRetries: args.auto_fix_retries,
         onProgress,
       });
 
@@ -290,6 +267,7 @@ async function handleToolCall(name, args = {}, { onProgress = null } = {}) {
       return getDelegatorStatus({
         resetCooldowns: Boolean(args.reset_cooldowns),
         checkUpdates: Boolean(args.check_updates),
+        verbose: Boolean(args.verbose),
       });
 
     case "delegate_report":
@@ -343,7 +321,7 @@ export async function handleJsonRpcMessage(msg, { notify = null } = {}) {
         return isNotification ? null : { jsonrpc: "2.0", id, result: {} };
 
       case "tools/list":
-        return { jsonrpc: "2.0", id, result: { tools: TOOLS } };
+        return { jsonrpc: "2.0", id, result: { tools: getActiveTools() } };
 
       case "tools/call": {
         const toolName = params?.name;

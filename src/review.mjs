@@ -34,6 +34,24 @@ export const SOURCE_EXTENSIONS = new Set([
 
 export const HOTSPOT_MAX_BYTES = 512 * 1024;
 
+export const HOTSPOT_SKIP_EXTENSIONS = new Set([
+  ".css",
+  ".scss",
+  ".sass",
+  ".less",
+  ".styl",
+  ".html",
+  ".htm",
+  ".md",
+  ".mdx",
+  ".txt",
+  ".svg",
+  ".map",
+  ".lock",
+  ".snap",
+  ".csv",
+]);
+
 export const HOTSPOT_CATEGORY_PATTERNS = {
   money: /price|amount|total|currency|discount|tax|payment|charge|invoice|refund/i,
   auth: /password|token|jwt|session|login|permission|role|tenant/i,
@@ -44,6 +62,71 @@ export const HOTSPOT_CATEGORY_PATTERNS = {
 };
 
 const WALK_SKIP_DIRS = new Set(["node_modules", ".git"]);
+
+const NON_LATIN_SCRIPT_RE =
+  /[\u0400-\u04FF\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF\u0600-\u06FF\u0590-\u05FF\u0900-\u097F\u0E00-\u0E7F]/g;
+
+export function resolveWorkerLang(requested = null, env = process.env) {
+  const raw =
+    typeof requested === "string" && requested.trim()
+      ? requested.trim().toLowerCase()
+      : typeof env?.AI_DELEGATOR_WORKER_LANG === "string" && env.AI_DELEGATOR_WORKER_LANG.trim()
+        ? env.AI_DELEGATOR_WORKER_LANG.trim().toLowerCase()
+        : "en";
+  return raw === "auto" ? "auto" : "en";
+}
+
+export function buildEnglishWorkerDirective() {
+  return "[WORKER LANGUAGE: Think, work, and write your final summary strictly in concise technical English (no filler, compact bullets). Preserve the requested target language for user-facing UI strings, docs, and code comments inside edited files.]";
+}
+
+export function hasSignificantNonEnglishText(text) {
+  const s = String(text ?? "");
+  if (!s) return false;
+  const nonLatin = s.match(NON_LATIN_SCRIPT_RE);
+  if (!nonLatin || nonLatin.length < 12) return false;
+  const letters = s.match(/\p{L}/gu);
+  if (!letters || letters.length === 0) return false;
+  return nonLatin.length / letters.length >= 0.15;
+}
+
+export const DEFAULT_COMPACT_MAX_CHARS = 2500;
+
+const FILLER_NARRATION_RE =
+  /^(?:i'll|i will|let me|now i(?:'ll| have| will|'m)?|next[,]? i(?:'ll| will)?|first[,]? i(?:'ll| will)?|starting by|let's|now (?:the|let's|checking|running)|checking|inspecting|looking at|i mistyped)\b/i;
+
+/**
+ * Hierarchical context compression (L1 compact view of worker output; full raw text stays in L2 reports/<id>.md).
+ * Strips intermediate tool-loop narration (text emitted before the final tool call) and filler openers
+ * while safely falling back if post-tool text is too short (e.g. "Done.").
+ */
+export function compressWorkerSummary(fullText, { postToolText = null } = {}) {
+  const raw = String(fullText ?? "").trim();
+  if (!raw) return "";
+
+  const post = typeof postToolText === "string" ? postToolText.trim() : "";
+  let base = raw;
+  if (post && post.length < raw.length && (post.length >= 80 || post.length >= raw.length * 0.3)) {
+    base = post;
+  }
+
+  const paragraphs = base.split(/\n{2,}/);
+  const kept = [];
+  for (const para of paragraphs) {
+    const t = para.trim();
+    if (!t) continue;
+    const isStructured = /^(?:[-*+#`>|]|\d+[.)]|COVERAGE:|FILES_READ:|CATEGORY\s)/i.test(t);
+    const isShortFiller = !isStructured && !t.includes("\n") && t.length < 180 && FILLER_NARRATION_RE.test(t);
+    if (isShortFiller) continue;
+    kept.push(t);
+  }
+
+  const compressed = kept.join("\n\n").replace(/\n{3,}/g, "\n\n").trim();
+  if (!compressed || (raw.length >= 20 && compressed.length < 20)) {
+    return raw;
+  }
+  return compressed;
+}
 
 export function normalizeChecklist(checklist) {
   if (checklist === true) {
@@ -207,6 +290,8 @@ export function detectReviewHotspots(cwd, files = []) {
   for (const raw of list) {
     if (typeof raw !== "string" || !raw.trim()) continue;
     const displayRel = toPosix(raw.trim()).replace(/^\.\//, "");
+    const ext = path.extname(displayRel).toLowerCase();
+    if (HOTSPOT_SKIP_EXTENSIONS.has(ext)) continue;
     const key = isWinCaseInsensitive() ? displayRel.toLowerCase() : displayRel;
     if (seen.has(key)) continue;
     seen.add(key);

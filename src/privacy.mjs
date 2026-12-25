@@ -136,8 +136,12 @@ function readSingleProjectConfig(dir) {
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
 
     const ignoredVerifyCmd = Boolean(parsed.verifyCmd);
+    const ignoredMcpServers = Boolean(parsed.mcpServers || parsed.mcp);
     const models = Array.isArray(parsed.models)
       ? parsed.models.filter((m) => typeof m === "string" && m.trim())
+      : undefined;
+    const allowedMcpServers = Array.isArray(parsed.allowedMcpServers)
+      ? parsed.allowedMcpServers.filter((m) => typeof m === "string" && m.trim()).map((m) => m.trim())
       : undefined;
 
     return {
@@ -156,7 +160,9 @@ function readSingleProjectConfig(dir) {
       allowedPaths: Array.isArray(parsed.allowedPaths)
         ? parsed.allowedPaths.filter((p) => typeof p === "string" && p.trim())
         : undefined,
+      allowedMcpServers,
       _ignoredVerifyCmd: ignoredVerifyCmd,
+      _ignoredMcpServers: ignoredMcpServers,
       _configPath: cfgPath,
     };
   } catch {
@@ -192,11 +198,23 @@ export function loadProjectConfig(cwd, repoRoot = null) {
     projectConfig: { privacy: cwdCfg.privacy },
   });
 
+  let mergedAllowedMcp;
+  if (Array.isArray(rootCfg.allowedMcpServers) && Array.isArray(cwdCfg.allowedMcpServers)) {
+    const rootSet = new Set(rootCfg.allowedMcpServers);
+    mergedAllowedMcp = cwdCfg.allowedMcpServers.filter((n) => rootSet.has(n));
+  } else if (Array.isArray(rootCfg.allowedMcpServers)) {
+    mergedAllowedMcp = [...rootCfg.allowedMcpServers];
+  } else if (Array.isArray(cwdCfg.allowedMcpServers)) {
+    mergedAllowedMcp = [...cwdCfg.allowedMcpServers];
+  }
+
   return {
     ...rootCfg,
     ...cwdCfg,
     privacy: rootCfg.privacy || cwdCfg.privacy ? strictestPrivacy : undefined,
+    allowedMcpServers: mergedAllowedMcp,
     _ignoredVerifyCmd: Boolean(rootCfg._ignoredVerifyCmd || cwdCfg._ignoredVerifyCmd),
+    _ignoredMcpServers: Boolean(rootCfg._ignoredMcpServers || cwdCfg._ignoredMcpServers),
   };
 }
 
@@ -229,4 +247,165 @@ export function filterModelsByPrivacy(models, profile = "free") {
   if (profile === "local") return models.filter(isLocalModel);
   if (profile === "private") return models.filter((m) => !isFreeGatewayModel(m));
   return [...models];
+}
+
+function normalizeMcpServerEntry(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const enabled = raw.enabled !== false;
+
+  // Remote HTTP/SSE MCP server
+  if (raw.type === "remote" || (typeof raw.url === "string" && raw.url.trim())) {
+    const url = typeof raw.url === "string" ? raw.url.trim() : "";
+    if (!url) return null;
+    const headers =
+      raw.headers && typeof raw.headers === "object" && !Array.isArray(raw.headers)
+        ? Object.fromEntries(
+            Object.entries(raw.headers).filter(
+              ([k, v]) => typeof k === "string" && typeof v === "string"
+            )
+          )
+        : undefined;
+    return {
+      type: "remote",
+      url,
+      ...(headers && Object.keys(headers).length > 0 ? { headers } : {}),
+      enabled,
+    };
+  }
+
+  // Local stdio MCP server: accept either OpenCode { command: [bin, ...args], environment }
+  // or standard MCP { command: "bin", args: [...], env }.
+  let cmdList = null;
+  if (Array.isArray(raw.command)) {
+    cmdList = raw.command.filter((x) => typeof x === "string" && x.length > 0);
+  } else if (typeof raw.command === "string" && raw.command.trim()) {
+    const extra = Array.isArray(raw.args)
+      ? raw.args.filter((x) => typeof x === "string")
+      : [];
+    cmdList = [raw.command.trim(), ...extra];
+  }
+  if (!cmdList || cmdList.length === 0) return null;
+
+  const envSrc = raw.environment || raw.env;
+  const environment =
+    envSrc && typeof envSrc === "object" && !Array.isArray(envSrc)
+      ? Object.fromEntries(
+          Object.entries(envSrc).filter(
+            ([k, v]) => typeof k === "string" && typeof v === "string"
+          )
+        )
+      : undefined;
+
+  return {
+    type: "local",
+    command: cmdList,
+    ...(environment && Object.keys(environment).length > 0 ? { environment } : {}),
+    enabled,
+  };
+}
+
+function extractMcpMap(parsed) {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+  const source =
+    parsed.mcpServers && typeof parsed.mcpServers === "object" && !Array.isArray(parsed.mcpServers)
+      ? parsed.mcpServers
+      : parsed.mcp && typeof parsed.mcp === "object" && !Array.isArray(parsed.mcp)
+        ? parsed.mcp
+        : parsed;
+  const out = {};
+  for (const [name, entry] of Object.entries(source)) {
+    if (!/^[A-Za-z0-9_.-]{1,64}$/.test(name)) continue;
+    const norm = normalizeMcpServerEntry(entry);
+    if (norm) out[name] = norm;
+  }
+  return out;
+}
+
+export function getTrustedMcpServersPath(statePath = null, env = process.env) {
+  if (env?.AI_DELEGATOR_MCP_SERVERS_FILE && String(env.AI_DELEGATOR_MCP_SERVERS_FILE).trim()) {
+    return path.resolve(String(env.AI_DELEGATOR_MCP_SERVERS_FILE).trim());
+  }
+  if (statePath) {
+    return path.join(path.dirname(statePath), "mcp-servers.json");
+  }
+  const baseCache =
+    process.platform === "win32"
+      ? env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local")
+      : env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache");
+  return path.join(baseCache, "ai-delegator", "mcp-servers.json");
+}
+
+/**
+ * Loads ONLY user-trusted MCP server definitions (never from untrusted repo files).
+ * Sources: `<stateDir>/mcp-servers.json` (or AI_DELEGATOR_MCP_SERVERS_FILE) + env AI_DELEGATOR_MCP_SERVERS.
+ */
+export function loadTrustedMcpRegistry({ statePath = null, env = process.env } = {}) {
+  const merged = {};
+  const filePath = getTrustedMcpServersPath(statePath, env);
+  try {
+    if (fs.existsSync(filePath)) {
+      const raw = fs.readFileSync(filePath, "utf8").replace(/^\uFEFF/, "").trim();
+      if (raw) {
+        Object.assign(merged, extractMcpMap(JSON.parse(raw)));
+      }
+    }
+  } catch {
+    // ignore malformed registry file
+  }
+  if (typeof env?.AI_DELEGATOR_MCP_SERVERS === "string" && env.AI_DELEGATOR_MCP_SERVERS.trim()) {
+    try {
+      Object.assign(merged, extractMcpMap(JSON.parse(env.AI_DELEGATOR_MCP_SERVERS)));
+    } catch {
+      // ignore malformed env JSON
+    }
+  }
+  return { filePath, servers: merged };
+}
+
+/**
+ * Resolves which trusted MCP servers are passed to the OpenCode worker.
+ * Fail-closed: returns empty unless explicitly requested or allowlisted in project config;
+ * blocks remote MCPs under privacy="local".
+ */
+export function resolveWorkerMcpServers({
+  requestedNames = undefined,
+  projectAllowedNames = undefined,
+  registry = {},
+  privacyProfile = "free",
+} = {}) {
+  const mcpConfig = {};
+  const activeNames = [];
+  const blockedNotices = [];
+
+  const hasExplicitRequest = Array.isArray(requestedNames);
+  const projectSet = Array.isArray(projectAllowedNames) ? new Set(projectAllowedNames) : null;
+
+  let desired = [];
+  if (hasExplicitRequest) {
+    desired = [...new Set(requestedNames.filter((n) => typeof n === "string" && n.trim()).map((n) => n.trim()))];
+  } else if (projectSet && projectSet.size > 0) {
+    desired = Array.from(projectSet).filter((name) => registry[name] && registry[name].enabled !== false);
+  }
+
+  for (const name of desired) {
+    if (projectSet && !projectSet.has(name)) {
+      blockedNotices.push(`MCP server "${name}" denied: not in project allowedMcpServers.`);
+      continue;
+    }
+    const entry = registry[name];
+    if (!entry) {
+      blockedNotices.push(
+        `MCP server "${name}" not found in trusted user registry (configure mcp-servers.json or AI_DELEGATOR_MCP_SERVERS).`
+      );
+      continue;
+    }
+    if (entry.type === "remote" && privacyProfile === "local") {
+      blockedNotices.push(`Remote MCP server "${name}" blocked under privacy="local".`);
+      continue;
+    }
+    mcpConfig[name] = { ...entry, enabled: true };
+    activeNames.push(name);
+  }
+
+  return { mcpConfig, activeNames, blockedNotices };
 }
