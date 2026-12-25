@@ -17,7 +17,23 @@ Universal, zero-dependency **MCP server + cross-client plugin** (Node.js ESM) th
 
 Works across **Antigravity**, **Cursor**, **Claude Code**, **Claude Desktop**, **Windsurf**, **VS Code (Copilot)**, **Cline**, **Roo Code**, and any MCP-compatible client.
 
-> **Real benchmark results:** **−64% to −95% expensive output tokens** on real projects, **−78.4% payload chars on real Blender MCP (`--proxy`)**, and **−89% tool calls** on large tasks (19–24 files) at **\$0.00** worker cost — full runs, tables, and charts in **[BENCHMARKS.md](BENCHMARKS.md)** (🇷🇺 [BENCHMARKS.ru.md](BENCHMARKS.ru.md)).
+> **Real v2.6.2 benchmark results:** **−38.1% fresh orchestrator tokens & 30 s faster** across `100K / 500K / 1M` token repos (**−56.8%** expensive output, **−65.2%** incl. cache), **−83.2% context tokens** on real **Blender MCP (`--proxy`)** at `+0.43 s`, and **−55.1% output tokens** across 2 live full-stack websites at **\$0.00** worker cost — full tables in **[BENCHMARKS.md](BENCHMARKS.md)** (🇷🇺 [BENCHMARKS.ru.md](BENCHMARKS.ru.md)).
+
+---
+
+## Real Benchmarks (`v2.6.2` — Time vs Tokens)
+
+### 1. Scale Benchmark: `100K → 500K → 1M` Token Multi-File Repos (`6/6` hidden grader PASS)
+
+![AI-Delegator v2.6.2 — 100K, 500K & 1M Token Scale Benchmark](assets/bench_scale_100k_500k_1m_en.png)
+
+### 2. Real Blender MCP (`--proxy`): 6-Step Live Session (`−83.2%` context, `+0.43 s`)
+
+![AI-Delegator v2.6.2 — Real Blender MCP Proxy Benchmark](assets/bench_blender_mcp_en.png)
+
+### 3. Live Full-Stack Websites A/B (`16/16` live checks PASS)
+
+![AI-Delegator v2.6.2 — Live Websites A/B Benchmark](assets/bench_live_websites_en.png)
 
 ---
 
