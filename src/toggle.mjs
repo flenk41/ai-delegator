@@ -1,11 +1,53 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { getRotationStatePath, getStateDir } from "./rotation.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HUD_PS1_PATH = path.resolve(__dirname, "..", "bin", "hud.ps1");
+
+export function isHudRunning({ statePath = getRotationStatePath(), env = process.env } = {}) {
+  try {
+    const toggleFile = getToggleStatePath(statePath, env);
+    const pidFile = path.join(path.dirname(toggleFile), "hud.pid");
+    if (!fs.existsSync(pidFile)) return false;
+    const raw = fs.readFileSync(pidFile, "utf8").trim();
+    if (!/^\d+$/.test(raw)) return false;
+    process.kill(Number(raw), 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function ensureHudRunning({ statePath = getRotationStatePath(), env = process.env } = {}) {
+  if (process.platform !== "win32") return { ok: false, error: "Windows only" };
+  if (!fs.existsSync(HUD_PS1_PATH)) return { ok: false, error: `HUD script not found: ${HUD_PS1_PATH}` };
+  if (isHudRunning({ statePath, env })) return { ok: true, alreadyRunning: true };
+  const toggleFile = getToggleStatePath(statePath, env);
+  const launchRes = spawnSync(
+    "powershell.exe",
+    [
+      "-NoProfile",
+      "-WindowStyle",
+      "Hidden",
+      "-Command",
+      "Start-Process powershell.exe -WindowStyle Hidden -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-STA','-WindowStyle','Hidden','-File',$env:AIDEL_HUD_PS1,'-ToggleFile',$env:AIDEL_HUD_TOGGLE)",
+    ],
+    {
+      env: { ...env, AIDEL_HUD_PS1: HUD_PS1_PATH, AIDEL_HUD_TOGGLE: toggleFile },
+      windowsHide: true,
+      encoding: "utf8",
+      timeout: 8000,
+    }
+  );
+  if (launchRes.status !== 0) {
+    return { ok: false, error: launchRes.stderr || launchRes.error?.message || "spawn failed" };
+  }
+  return { ok: true, alreadyRunning: false };
+}
 
 const FALSE_VALUES = new Set(["0", "false", "off", "no", "disabled", "paused"]);
 const TRUE_VALUES = new Set(["1", "true", "on", "yes", "enabled", "active"]);
@@ -149,7 +191,7 @@ export function formatToggleCliHelp(version = "2.9.2") {
     "  ai-delegator off | disable [reason]  Pause AI-Delegator across all IDEs & CLIs (main AI works directly)",
     "  ai-delegator toggle                  Switch ON <-> OFF across all IDEs & CLIs",
     "  ai-delegator status [--json]         Show current ON/OFF state and toggle file path",
-    "  ai-delegator hud [stop]              Open (or close) floating Always-on-Top ON/OFF pill (Windows)",
+    "  ai-delegator hud [stop|autostart]    Open/close floating ON/OFF HUD or enable Windows startup (Windows)",
     "  ai-delegator --proxy [opts] -- cmd   Start Zero-Loss MCP token-compression proxy for an upstream MCP server",
     "  ai-delegator --version | --help      Show version or this help",
     "",
@@ -246,9 +288,38 @@ export function runToggleCli(
       stderr.write(`HUD script not found: ${HUD_PS1_PATH}\n`);
       return { handled: true, exitCode: 1 };
     }
-    const stopRequested = positional.slice(1).some((a) => /^(?:--stop|stop|close|off|kill)$/i.test(a));
+    const subArg = (positional[1] || "").trim().toLowerCase();
+    const stopRequested = /^(?:--stop|stop|close|off|kill)$/.test(subArg);
+    const autoStartOn = /^(?:--autostart|autostart|startup)$/.test(subArg);
+    const autoStartOff = /^(?:--no-autostart|no-autostart|unstartup)$/.test(subArg);
     const toggleFile = getToggleStatePath(statePath, env);
     const pidFile = path.join(path.dirname(toggleFile), "hud.pid");
+
+    if (autoStartOn || autoStartOff) {
+      const startupDir = path.join(
+        env?.APPDATA || path.join(os.homedir(), "AppData", "Roaming"),
+        "Microsoft",
+        "Windows",
+        "Start Menu",
+        "Programs",
+        "Startup"
+      );
+      const vbsPath = path.join(startupDir, "AI-Delegator-HUD.vbs");
+      if (autoStartOff) {
+        fs.rmSync(vbsPath, { force: true });
+        stdout.write(jsonMode ? `${JSON.stringify({ autostart: false, file: vbsPath })}\n` : `[AI-Delegator] HUD Windows autostart disabled (${vbsPath}).\n`);
+        return { handled: true, exitCode: 0 };
+      }
+      fs.mkdirSync(startupDir, { recursive: true });
+      const escapedPs1 = HUD_PS1_PATH.replace(/"/g, '""');
+      const vbs = [
+        'Set sh = CreateObject("WScript.Shell")',
+        `sh.Run "powershell.exe -NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File ""${escapedPs1}""", 0, False`,
+      ].join("\r\n");
+      fs.writeFileSync(vbsPath, `${vbs}\r\n`, "utf8");
+      stdout.write(jsonMode ? `${JSON.stringify({ autostart: true, file: vbsPath })}\n` : `[AI-Delegator] HUD Windows autostart enabled (${vbsPath}).\n`);
+      return { handled: true, exitCode: 0 };
+    }
 
     if (stopRequested) {
       let stopped = false;
@@ -276,30 +347,16 @@ export function runToggleCli(
       return { handled: true, exitCode: 0 };
     }
 
-    const launchRes = spawnSync(
-      "powershell.exe",
-      [
-        "-NoProfile",
-        "-WindowStyle",
-        "Hidden",
-        "-Command",
-        "Start-Process powershell.exe -WindowStyle Hidden -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-STA','-WindowStyle','Hidden','-File',$env:AIDEL_HUD_PS1,'-ToggleFile',$env:AIDEL_HUD_TOGGLE)",
-      ],
-      {
-        env: { ...env, AIDEL_HUD_PS1: HUD_PS1_PATH, AIDEL_HUD_TOGGLE: toggleFile },
-        windowsHide: true,
-        encoding: "utf8",
-      }
-    );
-    if (launchRes.status !== 0) {
-      stderr.write(`Failed to launch floating HUD: ${launchRes.stderr || launchRes.error?.message || "unknown error"}\n`);
+    const launched = ensureHudRunning({ statePath, env });
+    if (!launched.ok) {
+      stderr.write(`Failed to launch floating HUD: ${launched.error || "unknown error"}\n`);
       return { handled: true, exitCode: 1 };
     }
     if (jsonMode) {
-      stdout.write(`${JSON.stringify({ hud: "started", toggleFile })}\n`);
+      stdout.write(`${JSON.stringify({ hud: launched.alreadyRunning ? "already-running" : "started", toggleFile })}\n`);
     } else {
       stdout.write(
-        "[AI-Delegator] Floating HUD pill launched (Always-on-Top). Click to toggle ON/OFF, drag anywhere above Codex/Cursor/Antigravity, right-click for snap/close.\n"
+        "[AI-Delegator] Floating HUD active (auto-docks to Antigravity, Codex, Cursor, Claude & CLIs; never exits on minimize or OFF).\n"
       );
     }
     return { handled: true, exitCode: 0 };

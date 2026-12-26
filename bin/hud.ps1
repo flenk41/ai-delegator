@@ -27,9 +27,9 @@ if ($Stop) {
   exit 0
 }
 
-# Single-instance mutex so running `ai-delegator hud` twice never spawns duplicates
+# Single-instance mutex so multiple IDEs (Codex + Antigravity + Cursor) share one HUD
 $createdNew = $false
-$mutex = New-Object System.Threading.Mutex($true, "Local\AiDelegatorHudPillV1", [ref]$createdNew)
+$mutex = New-Object System.Threading.Mutex($true, "Local\AiDelegatorHudPillV2", [ref]$createdNew)
 if (-not $createdNew) {
   exit 0
 }
@@ -47,13 +47,15 @@ using System;
 using System.Runtime.InteropServices;
 using System.Text;
 
-public static class AiDelWin32 {
+public static class AiDelWin32V2 {
   public const int GWL_EXSTYLE       = -20;
   public const int WS_EX_TOOLWINDOW  = 0x00000080;
   public const int WS_EX_NOACTIVATE  = 0x08000000;
   public const uint GA_ROOTOWNER     = 3;
   public const int WM_MOUSEACTIVATE  = 0x0021;
   public const int MA_NOACTIVATE     = 3;
+  public const int SW_HIDE           = 0;
+  public const int SW_SHOWNOACTIVATE = 4;
 
   [StructLayout(LayoutKind.Sequential)]
   public struct RECT {
@@ -80,6 +82,10 @@ public static class AiDelWin32 {
   [DllImport("user32.dll")]
   [return: MarshalAs(UnmanagedType.Bool)]
   public static extern bool IsIconic(IntPtr hWnd);
+
+  [DllImport("user32.dll")]
+  [return: MarshalAs(UnmanagedType.Bool)]
+  public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 
   [DllImport("user32.dll")]
   public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
@@ -119,9 +125,9 @@ public static class AiDelWin32 {
 }
 "@
 
-  # Supported AI / IDE desktop apps (never leaks onto browsers, games, Discord, Telegram, Desktop)
-  $TARGET_PROC_RE  = '^(?:antigravity|codex|chatgpt|cursor|claude|code|code - insiders|windsurf|opencode)$'
-  $TARGET_TITLE_RE = '(?:Antigravity|Codex|Cursor|Claude Code|Windsurf|OpenCode)'
+  # Supported AI apps, IDEs, and CLI terminals (never leaks onto browsers, games, Discord, Telegram, Desktop)
+  $TARGET_PROC_RE  = '^(?:antigravity|codex|chatgpt|cursor|claude|code|code - insiders|windsurf|opencode|windowsterminal|wt|powershell|pwsh|cmd|mintty|wezterm-gui|alacritty|kitty|tabby|hyper)$'
+  $TARGET_TITLE_RE = '(?:Antigravity|Codex|Cursor|Claude|Windsurf|OpenCode|Gemini CLI|PowerShell|Command Prompt)'
 
   function Read-ToggleState {
     if ($env:AI_DELEGATOR_ENABLED) {
@@ -199,19 +205,18 @@ public static class AiDelWin32 {
     return @{ sx = 1.0; sy = 1.0 }
   }
 
-  # Lightweight PID -> appKey cache so 50ms tick does zero repeated Get-Process calls
   $script:procCache = @{}
 
   function Resolve-WindowApp([IntPtr]$hwnd) {
     if ($hwnd -eq [IntPtr]::Zero) { return $null }
-    $root = [AiDelWin32]::GetAncestor($hwnd, [AiDelWin32]::GA_ROOTOWNER)
+    $root = [AiDelWin32V2]::GetAncestor($hwnd, [AiDelWin32V2]::GA_ROOTOWNER)
     if ($root -ne [IntPtr]::Zero) { $hwnd = $root }
 
-    if (-not [AiDelWin32]::IsWindowVisible($hwnd)) { return $null }
-    if ([AiDelWin32]::IsIconic($hwnd)) { return $null }
+    if (-not [AiDelWin32V2]::IsWindowVisible($hwnd)) { return $null }
+    if ([AiDelWin32V2]::IsIconic($hwnd)) { return $null }
 
     [uint32]$procId = 0
-    [void][AiDelWin32]::GetWindowThreadProcessId($hwnd, [ref]$procId)
+    [void][AiDelWin32V2]::GetWindowThreadProcessId($hwnd, [ref]$procId)
     if ($procId -eq 0 -or $procId -eq $PID) { return $null }
 
     $cached = $script:procCache[$procId]
@@ -219,7 +224,7 @@ public static class AiDelWin32 {
       $proc = Get-Process -Id $procId -ErrorAction SilentlyContinue
       if ($null -eq $proc) { return $null }
       $pname = $proc.ProcessName.ToLower()
-      $title = [AiDelWin32]::GetTitle($hwnd)
+      $title = [AiDelWin32V2]::GetTitle($hwnd)
       $isMatch = ($pname -match $TARGET_PROC_RE) -or ($title -match $TARGET_TITLE_RE)
       $appKey = if (-not $isMatch) { "" }
                 elseif ($pname -match 'antigravity' -or $title -match 'Antigravity') { "antigravity" }
@@ -227,15 +232,16 @@ public static class AiDelWin32 {
                 elseif ($pname -match 'cursor' -or $title -match 'Cursor') { "cursor" }
                 elseif ($pname -match 'claude' -or $title -match 'Claude') { "claude" }
                 elseif ($pname -match 'windsurf' -or $title -match 'Windsurf') { "windsurf" }
+                elseif ($pname -match 'windowsterminal|wt|powershell|pwsh|cmd|mintty|wezterm|alacritty|kitty|tabby|hyper') { "cli" }
                 else { $pname }
       $script:procCache[$procId] = $appKey
       $cached = $appKey
     }
     if (-not $cached) { return $null }
 
-    $rect = New-Object AiDelWin32+RECT
-    if (-not [AiDelWin32]::GetWindowRect($hwnd, [ref]$rect)) { return $null }
-    if (($rect.Right - $rect.Left) -lt 360 -or ($rect.Bottom - $rect.Top) -lt 260) { return $null }
+    $rect = New-Object AiDelWin32V2+RECT
+    if (-not [AiDelWin32V2]::GetWindowRect($hwnd, [ref]$rect)) { return $null }
+    if (($rect.Right - $rect.Left) -lt 360 -or ($rect.Bottom - $rect.Top) -lt 240) { return $null }
 
     return @{
       hwnd   = $hwnd
@@ -249,6 +255,7 @@ public static class AiDelWin32 {
       "antigravity" { return @{ dxRight = 24.0; dyBottom = 170.0 } } # Right empty column below Artifacts
       "codex"       { return @{ dxRight = 28.0; dyBottom = 115.0 } } # Right panel of Codex
       "cursor"      { return @{ dxRight = 24.0; dyBottom = 110.0 } }
+      "cli"         { return @{ dxRight = 22.0; dyBottom = 26.0  } } # Bottom-right corner of terminal
       default       { return @{ dxRight = 24.0; dyBottom = 110.0 } }
     }
   }
@@ -325,6 +332,13 @@ public static class AiDelWin32 {
 </Window>
 "@
 
+  # Non-modal WPF Application with OnExplicitShutdown so hiding/minimizing NEVER exits the HUD!
+  $wpfApp = [System.Windows.Application]::Current
+  if ($null -eq $wpfApp) {
+    $wpfApp = New-Object System.Windows.Application
+  }
+  $wpfApp.ShutdownMode = [System.Windows.ShutdownMode]::OnExplicitShutdown
+
   $reader = New-Object System.Xml.XmlNodeReader $xaml
   $win = [Windows.Markup.XamlReader]::Load($reader)
 
@@ -338,9 +352,21 @@ public static class AiDelWin32 {
   $script:hudCfg = Load-HudConfig
   $script:isEnabled = Read-ToggleState
   $script:myHwnd = [IntPtr]::Zero
+  $script:isShown = $false
   $script:activeTarget = $null
   $script:isUserDragging = $false
   $script:lastRectSig = ""
+
+  function Set-HudVisible([bool]$wantVisible) {
+    if ($script:myHwnd -eq [IntPtr]::Zero) { return }
+    if ($wantVisible -and -not $script:isShown) {
+      [void][AiDelWin32V2]::ShowWindow($script:myHwnd, [AiDelWin32V2]::SW_SHOWNOACTIVATE)
+      $script:isShown = $true
+    } elseif (-not $wantVisible -and $script:isShown) {
+      [void][AiDelWin32V2]::ShowWindow($script:myHwnd, [AiDelWin32V2]::SW_HIDE)
+      $script:isShown = $false
+    }
+  }
 
   function Update-Visuals([bool]$on) {
     $script:isEnabled = $on
@@ -398,8 +424,8 @@ public static class AiDelWin32 {
   function Save-CurrentDockOffset {
     if ($null -eq $script:activeTarget) { return }
     $dpi = Get-DpiScale $win
-    $rect = New-Object AiDelWin32+RECT
-    if ([AiDelWin32]::GetWindowRect($script:activeTarget.hwnd, [ref]$rect)) {
+    $rect = New-Object AiDelWin32V2+RECT
+    if ([AiDelWin32V2]::GetWindowRect($script:activeTarget.hwnd, [ref]$rect)) {
       $winRight  = $rect.Right  * $dpi.sx
       $winBottom = $rect.Bottom * $dpi.sy
       $script:hudCfg.apps[$script:activeTarget.appKey] = @{
@@ -450,7 +476,11 @@ public static class AiDelWin32 {
 
   $miClose = New-Object System.Windows.Controls.MenuItem
   $miClose.Header = "Stop HUD (ai-delegator hud stop)"
-  $miClose.Add_Click({ $win.Close() })
+  $miClose.Add_Click({
+    $timer.Stop()
+    $win.Close()
+    $wpfApp.Shutdown()
+  })
 
   [void]$ctxMenu.Items.Add($miToggle)
   [void]$ctxMenu.Items.Add((New-Object System.Windows.Controls.Separator))
@@ -460,7 +490,7 @@ public static class AiDelWin32 {
   [void]$ctxMenu.Items.Add($miClose)
   $pillBorder.ContextMenu = $ctxMenu
 
-  # Click toggles ON/OFF without stealing focus; drag repositions & saves per-app dock offset
+  # Click toggles ON/OFF without stealing focus & NEVER exits; drag saves per-app dock offset
   $script:downScreenPt = $null
   $script:downWinLeft  = 0.0
   $script:downWinTop   = 0.0
@@ -505,18 +535,17 @@ public static class AiDelWin32 {
     $script:downScreenPt   = $null
   })
 
-  # Apply WS_EX_NOACTIVATE + WS_EX_TOOLWINDOW and block WM_MOUSEACTIVATE so clicking never steals chat focus
   $win.Add_SourceInitialized({
     $helper = New-Object System.Windows.Interop.WindowInteropHelper($win)
     $script:myHwnd = $helper.Handle
-    [AiDelWin32]::MakeNoActivateToolWindow($script:myHwnd)
+    [AiDelWin32V2]::MakeNoActivateToolWindow($script:myHwnd)
     $hwndSrc = [System.Windows.Interop.HwndSource]::FromHwnd($script:myHwnd)
     if ($null -ne $hwndSrc) {
       $hook = [System.Windows.Interop.HwndSourceHook]{
         param([IntPtr]$h, [int]$msg, [IntPtr]$wParam, [IntPtr]$lParam, [ref]$handled)
-        if ($msg -eq [AiDelWin32]::WM_MOUSEACTIVATE) {
+        if ($msg -eq [AiDelWin32V2]::WM_MOUSEACTIVATE) {
           $handled.Value = $true
-          return [IntPtr]([AiDelWin32]::MA_NOACTIVATE)
+          return [IntPtr]([AiDelWin32V2]::MA_NOACTIVATE)
         }
         return [IntPtr]::Zero
       }
@@ -524,7 +553,7 @@ public static class AiDelWin32 {
     }
   })
 
-  # 50ms tight window glue: hides instantly on minimize/switch, moves smoothly with Antigravity/Codex
+  # 50ms tight window glue: hides cleanly on minimize/alt-tab, stays alive forever, never exits on OFF
   $script:tickCount = 0
   $timer = New-Object System.Windows.Threading.DispatcherTimer
   $timer.Interval = [TimeSpan]::FromMilliseconds(50)
@@ -544,7 +573,7 @@ public static class AiDelWin32 {
 
     if ($script:isUserDragging) { return }
 
-    $fg = [AiDelWin32]::GetForegroundWindow()
+    $fg = [AiDelWin32V2]::GetForegroundWindow()
     if ($fg -eq $script:myHwnd -and $script:myHwnd -ne [IntPtr]::Zero) {
       return
     }
@@ -557,26 +586,20 @@ public static class AiDelWin32 {
       if ($appChanged) {
         Update-Visuals $script:isEnabled
       }
-      if ($win.Visibility -ne [System.Windows.Visibility]::Visible) {
-        $win.Visibility = [System.Windows.Visibility]::Visible
-      }
+      Set-HudVisible $true
     } else {
-      # Immediately hide when minimized, unfocused, or switched to any browser/game/app
-      if ($win.Visibility -eq [System.Windows.Visibility]::Visible) {
-        $win.Visibility = [System.Windows.Visibility]::Hidden
-      }
+      # Hide silently without closing the WPF Application
+      Set-HudVisible $false
     }
   })
   $timer.Start()
 
-  $win.Add_Closed({
-    $timer.Stop()
-    Remove-Item $pidFile -Force -ErrorAction SilentlyContinue
-  })
-
   Update-Visuals $script:isEnabled
-  # Start hidden and let the 50ms tick reveal it cleanly attached to the active AI app
-  [void]$win.ShowDialog()
+  $win.Show()
+  # Immediately hide until first 50ms tick docks to an active AI/CLI window
+  $script:isShown = $true
+  Set-HudVisible $false
+  [void]$wpfApp.Run()
 } finally {
   Remove-Item $pidFile -Force -ErrorAction SilentlyContinue
   if ($mutex) {

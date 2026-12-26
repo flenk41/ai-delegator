@@ -94,6 +94,7 @@ test("resolveOpenCodeBinary override & npm .cmd shim direct Node resolution + es
 
 test("MCP stdio server completes initialize, tools/list, prompts/list, and ping", async () => {
   const child = spawn(process.execPath, [SERVER_BIN], {
+    env: { ...process.env, AI_DELEGATOR_NO_HUD: "1" },
     stdio: ["pipe", "pipe", "pipe"],
   });
 

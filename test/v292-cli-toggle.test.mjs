@@ -282,9 +282,12 @@ test("v2.9.2 MCP App Control Panel: exposes resources capability, ui:// HTML res
   }
 });
 
-test("v2.9.2 Floating HUD script exists, is documented in --help, and parses cleanly on Windows", () => {
+test("v2.9.2 Floating HUD script exists, uses OnExplicitShutdown (never exits on hide/OFF), and parses cleanly on Windows", () => {
   const hudPath = path.join(ROOT_DIR, "bin", "hud.ps1");
   assert.equal(fs.existsSync(hudPath), true, "bin/hud.ps1 must exist");
+  const hudSrc = fs.readFileSync(hudPath, "utf8");
+  assert.match(hudSrc, /OnExplicitShutdown/, "HUD must use Application.Run + OnExplicitShutdown so hiding never terminates it");
+  assert.match(hudSrc, /SW_SHOWNOACTIVATE/, "HUD must show without stealing focus");
   const help = spawnSync(process.execPath, [BIN_PATH, "--help"], { encoding: "utf8" });
   assert.equal(help.status, 0);
   assert.match(help.stdout, /ai-delegator hud/);

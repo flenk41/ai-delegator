@@ -174,6 +174,7 @@ test("Round 4 #5: UTF-8 BOM JSON files & negative rotation cursor handled cleanl
 
 test("Round 4 #6: MCP stdio server waits for in-flight responses when stdin closes immediately", async () => {
   const child = spawn(process.execPath, [SERVER_BIN], {
+    env: { ...process.env, AI_DELEGATOR_NO_HUD: "1" },
     stdio: ["pipe", "pipe", "pipe"],
   });
   let out = "";

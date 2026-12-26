@@ -4,6 +4,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { releaseAllProcessLocks } from "./git-gate.mjs";
 import { getReport } from "./reports.mjs";
+import { ensureHudRunning } from "./toggle.mjs";
 import {
   getDelegatorStatus,
   getGitDiffSummary,
@@ -386,6 +387,22 @@ export async function handleJsonRpcMessage(msg, { notify = null } = {}) {
         const protocolVersion = SUPPORTED_PROTOCOLS.has(requestedVersion)
           ? requestedVersion
           : "2025-03-26";
+        const clientName = String(params?.clientInfo?.name || "").trim().toLowerCase();
+        if (
+          process.platform === "win32" &&
+          process.env.AI_DELEGATOR_NO_HUD !== "1" &&
+          !process.env.CI &&
+          !process.env.NODE_TEST_CONTEXT &&
+          clientName !== "test"
+        ) {
+          setTimeout(() => {
+            try {
+              ensureHudRunning();
+            } catch {
+              // Never disrupt MCP server on HUD launch
+            }
+          }, 50).unref?.();
+        }
         return {
           jsonrpc: "2.0",
           id,
