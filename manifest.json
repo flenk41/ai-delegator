@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "ai-delegator",
   "display_name": "AI-Delegator",
-  "version": "2.9.1",
+  "version": "2.9.2",
   "description": "Save 30-83% AI tokens: delegate coding to OpenCode/Ollama with Git rollback, MCP proxy & UI-QA.",
   "author": {
     "name": "Flenk4",

@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { getReport, makeReportId, recordStats, saveReport } from "./reports.mjs";
 import { getRotationStatePath } from "./rotation.mjs";
+import { getDelegatorToggle } from "./toggle.mjs";
 
 export const DEFAULT_PROXY_MAX_CHARS = 2500;
 export const DEFAULT_PROXY_TOOL_DESC = 160;
@@ -344,7 +345,8 @@ export function startMcpProxy(options = {}) {
       const method = pendingMethods.get(key);
       if (method) {
         pendingMethods.delete(key);
-        if (method === "tools/list") {
+        const proxyEnabled = getDelegatorToggle({ statePath }).enabled;
+        if (proxyEnabled && method === "tools/list") {
           msg = {
             ...msg,
             result: transformToolsListResult(msg.result, {
@@ -355,7 +357,7 @@ export function startMcpProxy(options = {}) {
               helperToolName,
             }),
           };
-        } else if (method === "tools/call") {
+        } else if (proxyEnabled && method === "tools/call") {
           msg = {
             ...msg,
             result: transformToolCallResult(msg.result, {

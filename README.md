@@ -9,7 +9,7 @@
 
 <img width="875" height="565" alt="image" src="https://github.com/user-attachments/assets/d8ae0d3a-667a-443f-8b96-025fa84ed199" />
 
-# AI-Delegator v2.9.1 — Save 30–83% of Your AI Tokens Without Losing Quality
+# AI-Delegator v2.9.2 — Save 30–83% of Your AI Tokens Without Losing Quality
 
 🇬🇧 **English** | 🇷🇺 **[Русский](README.ru.md)** &nbsp; [![CI](https://github.com/flenk41/ai-delegator/actions/workflows/ci.yml/badge.svg)](https://github.com/flenk41/ai-delegator/actions/workflows/ci.yml) [![ai-delegator MCP server](https://glama.ai/mcp/servers/flenk41/ai-delegator/badges/score.svg)](https://glama.ai/mcp/servers/flenk41/ai-delegator)
 
@@ -157,7 +157,20 @@ After installation, restart your IDE / AI client (in Antigravity, enable **AI-De
 | `delegate_rollback` | Safely roll back a worker run while keeping your own edits intact |
 | `delegate_report` | Read or `grep` the full saved worker/critic report if a summary was shortened |
 | `delegate_models` | List available worker models |
-| `delegate_status` | Check health, privacy mode, model pool, token savings stats, and GitHub updates |
+| `delegate_status` | Check health, toggle ON/OFF (`enabled`), privacy mode, model pool, token savings stats, and open the interactive MCP App Control Panel |
+
+### Instant ON/OFF Toggle (Any CLI / IDE — Zero Restart)
+
+Toggle AI-Delegator across **Cursor, Claude Code, Antigravity, VS Code, Windsurf, and Cline** simultaneously from any terminal or inside chat:
+
+```bash
+ai-delegator off       # Pause delegation & MCP proxy compression (main AI works directly)
+ai-delegator on        # Resume immediately
+ai-delegator toggle    # Flip ON <-> OFF
+ai-delegator status    # Check current state (--json supported)
+```
+
+Or without global PATH: `node ~/.ai-delegator/bin/ai-delegator.mjs toggle` (or set `AI_DELEGATOR_ENABLED=0` for a single shell). In **Antigravity** and MCP Apps-compatible clients, `delegate_status` also renders an interactive **Control Panel** (`ui://ai-delegator/control-panel.html`) in the side pane and sidebar with a live ON/OFF switch, model pool health, and token telemetry.
 
 ### Optional Per-Project Config (`.ai-delegator.json`)
 
@@ -186,7 +199,7 @@ Drop this in any project root to lock privacy, allowed folders, or specific loca
 npm test
 ```
 
-AI-Delegator ships with **77 automated tests** (`77/77 PASS`) covering MCP protocol, model rotation, Git Safety Gateway security hardening, headless browser UI-QA, and critic evidence verification.
+AI-Delegator ships with **81 automated tests** (`81/81 PASS`) covering MCP protocol, universal CLI/MCP toggle & Control Panel app, model rotation, Git Safety Gateway security hardening, headless browser UI-QA, and critic evidence verification.
 
 Full benchmark data and tables: **[BENCHMARKS.md](BENCHMARKS.md)** (🇷🇺 [BENCHMARKS.ru.md](BENCHMARKS.ru.md)).
 

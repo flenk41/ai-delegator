@@ -47,6 +47,7 @@ import {
   triggerBackgroundUpdateRefresh,
 } from "./updater.mjs";
 import { getReport, loadStats, makeReportId, recordStats, saveReport } from "./reports.mjs";
+import { getDelegatorToggle, setDelegatorToggle } from "./toggle.mjs";
 import {
   buildChecklistPrompt,
   buildEnglishWorkerDirective,
@@ -1700,6 +1701,20 @@ export async function runDelegatedTask(options) {
 
   const standalone = resolveStandaloneDefault(requestedStandalone);
 
+  const toggleState = getDelegatorToggle({ statePath });
+  if (!toggleState.enabled) {
+    return {
+      isError: false,
+      disabled: true,
+      text: [
+        "## AI-Delegator PAUSED (OFF)",
+        `- **state:** \`OFF\` (${toggleState.source}${toggleState.reason ? `: ${toggleState.reason}` : ""})`,
+        "- **action:** AI_DELEGATOR_DISABLED — handle this task directly on the main model without delegating or retrying.",
+        "- **re-enable:** Run `ai-delegator on` in any terminal, or call `delegate_status(enabled=true)`.",
+      ].join("\n"),
+    };
+  }
+
   if (backend !== "opencode") {
     return {
       isError: true,
@@ -2778,17 +2793,29 @@ export async function listWorkerModels(filter) {
 }
 
 export async function getDelegatorStatus({
+  enabled = undefined,
   resetCooldowns = false,
   checkUpdates = false,
   verbose = false,
+  statePath = getRotationStatePath(),
 } = {}) {
-  const statePath = getRotationStatePath();
+  if (typeof enabled === "boolean") {
+    setDelegatorToggle(enabled, {
+      statePath,
+      reason: enabled ? null : "Paused via delegate_status",
+    });
+  }
+  const toggleState = getDelegatorToggle({ statePath });
   if (resetCooldowns) resetRotationCooldowns(statePath);
 
   const resolved = resolveOpenCodeBinary();
   const privacyProfile = resolvePrivacyProfile();
+  const stateLabel = toggleState.enabled
+    ? "`ON` (active — run `ai-delegator off` to pause)"
+    : `\`OFF\` (paused${toggleState.reason ? `: ${toggleState.reason}` : ""} — run \`ai-delegator on\` or \`delegate_status(enabled=true)\` to resume)`;
   const lines = [
-    `## AI-Delegator Status (v2.9.1 — Visual QA, Evidence & Zero-Loss)`,
+    `## AI-Delegator Status (v2.9.2 — Universal CLI Toggle, Visual QA & Zero-Loss)`,
+    `- **state:** ${stateLabel}`,
     `- **platform:** ${process.platform} (${process.arch}) | **node:** ${process.version}`,
     `- **backend:** \`opencode\` | **binary:** ${resolved.path ? `\`${resolved.path}\` (${resolved.source})` : `NOT FOUND (${resolved.error})`}`,
     `- **privacy_profile:** \`${privacyProfile}\` | **rotation_strategy:** \`${getRotationStrategy()}\` | **worker_lang:** \`${resolveWorkerLang()}\``,
@@ -2838,12 +2865,14 @@ export async function getDelegatorStatus({
   }
 
   let discoveredFreeModels = [];
+  let opencodeVersionStr = null;
   if (resolved.path) {
     const ver = await spawnCapture(resolved.path, ["--version"], {
       timeoutMs: 10_000,
     });
     if (ver.code === 0 && ver.stdout.trim()) {
-      lines.push(`- **opencode_version:** \`${stripAnsi(ver.stdout).trim()}\``);
+      opencodeVersionStr = stripAnsi(ver.stdout).trim();
+      lines.push(`- **opencode_version:** \`${opencodeVersionStr}\``);
     }
 
     if (
@@ -2919,7 +2948,35 @@ export async function getDelegatorStatus({
     }
   }
 
-  return { isError: !resolved.path, text: lines.join("\n") };
+  const modelItems = pool.map((m) => {
+    const cd = state.cooldowns[m];
+    const st = state.stats[m];
+    const isCooling = Boolean(cd && cd.cooldownUntil > now);
+    return {
+      id: m,
+      status: isCooling ? "COOLDOWN" : "READY",
+      remaining: isCooling ? formatDurationShort(cd.cooldownUntil - now) : null,
+      runs: Number(st?.runs || 0),
+    };
+  });
+
+  return {
+    isError: !resolved.path,
+    text: lines.join("\n"),
+    structuredContent: {
+      version: "2.9.2",
+      enabled: toggleState.enabled,
+      source: toggleState.source,
+      reason: toggleState.reason,
+      updatedAt: toggleState.updatedAt,
+      privacyProfile,
+      rotationStrategy: getRotationStrategy(),
+      opencodeVersion: opencodeVersionStr,
+      telemetry: stats,
+      models: modelItems,
+      providerCooldowns: activeProvCircuits,
+    },
+  };
 }
 
 export { rollbackGitSnapshot };

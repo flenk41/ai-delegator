@@ -23,5 +23,5 @@ Call `delegate_task`:
 ## Step 3: Review & Escalate Economically
 1. Act on **Git Gateway Alerts** (`SYNTAX [HIGH]`, `UI [HIGH]`/`UI [MEDIUM]`, `RISK [HIGH]`, `COVERAGE GAP`, `QUALITY [WARN]`).
 2. Review **Recommended Strong-Model Spot-Check** files (`delegate_diff`) before accepting.
-3. If `ESCALATE:`, `PROVIDER_CIRCUIT_OPEN`, or `ready_strong_models: none` appears, finish the remaining targeted fix directly on the strong model instead of looping.
+3. If `AI_DELEGATOR_DISABLED`, `ESCALATE:`, `PROVIDER_CIRCUIT_OPEN`, or `ready_strong_models: none` appears, handle the task directly on the strong model instead of looping (users can toggle ON/OFF anytime via `ai-delegator on|off|toggle|status` or `delegate_status(enabled=true|false)`).
 4. For frontend/UI builds, also load the `ai-delegate-ui` skill; for high-stakes reviews, use `ai-critic`.

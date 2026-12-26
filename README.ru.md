@@ -1,4 +1,4 @@
-# AI-Delegator v2.9.1 — Экономьте 30–83% токенов ИИ без потери качества
+# AI-Delegator v2.9.2 — Экономьте 30–83% токенов ИИ без потери качества
 
 <p align="center">
   <img width="1024" height="1024" alt="752c609d-755d-49ab-a864-2f3a3fe356e9" src="https://github.com/user-attachments/assets/88d86679-19c2-4fa5-a32f-724c27ae193d" />
@@ -158,7 +158,20 @@ npx skills add flenk41/ai-delegator
 | `delegate_rollback` | Безопасно откатить запуск воркера, сохранив ваши собственные правки |
 | `delegate_report` | Прочитать или найти по `grep` полный сохранённый отчёт воркера / критика |
 | `delegate_models` | Посмотреть список доступных моделей воркера |
-| `delegate_status` | Проверить статус плагина, приватность, пул моделей, экономию токенов и обновления на GitHub |
+| `delegate_status` | Проверить статус, включить/выключить плагин (`enabled`), пул моделей, экономию токенов и открыть интерактивную панель управления MCP App |
+
+### Мгновенный тумблер ВКЛ / ВЫКЛ (любая CLI / IDE без перезапуска)
+
+Включайте и выключайте AI-Delegator одновременно для **Cursor, Claude Code, Antigravity, VS Code, Windsurf и Cline** прямо из терминала или чата:
+
+```bash
+ai-delegator off       # Поставить на паузу (главная модель работает напрямую, прокси пропускает всё как есть)
+ai-delegator on        # Мгновенно включить обратно
+ai-delegator toggle    # Переключить ON <-> OFF
+ai-delegator status    # Показать текущее состояние (поддерживает --json)
+```
+
+Без глобального PATH: `node ~/.ai-delegator/bin/ai-delegator.mjs toggle` (или переменная `AI_DELEGATOR_ENABLED=0` для одной сессии). В **Antigravity** и клиентах с поддержкой MCP Apps инструмент `delegate_status` дополнительно открывает интерактивную **панель управления** (`ui://ai-delegator/control-panel.html`) в правой панели и левом сайдбаре с живым тумблером ON/OFF и статистикой моделей.
 
 ### Пример настройки проекта (`.ai-delegator.json`)
 
@@ -187,7 +200,7 @@ npx skills add flenk41/ai-delegator
 npm test
 ```
 
-AI-Delegator покрыт **77 автоматическими тестами** (`77/77 PASS`): MCP-протокол, ротация моделей, защита Git Safety Gateway, живой headless browser UI-QA и верификация доказательств критика.
+AI-Delegator покрыт **81 автоматическим тестом** (`81/81 PASS`): MCP-протокол, универсальный CLI/MCP тумблер и панель управления, ротация моделей, защита Git Safety Gateway, живой headless browser UI-QA и верификация доказательств критика.
 
 Подробные таблицы и графики: **[BENCHMARKS.ru.md](BENCHMARKS.ru.md)** (🇬🇧 [BENCHMARKS.md](BENCHMARKS.md)).
 

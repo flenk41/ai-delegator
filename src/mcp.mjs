@@ -1,4 +1,7 @@
+import fs from "node:fs";
+import path from "node:path";
 import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
 import { releaseAllProcessLocks } from "./git-gate.mjs";
 import { getReport } from "./reports.mjs";
 import {
@@ -9,9 +12,14 @@ import {
   runDelegatedTask,
 } from "./opencode.mjs";
 
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const CONTROL_PANEL_HTML_PATH = path.resolve(__dirname, "..", "assets", "control-panel.html");
+export const CONTROL_PANEL_URI = "ui://ai-delegator/control-panel.html";
+export const CONTROL_PANEL_MIME = "text/html;profile=mcp-app";
+
 const SERVER_INFO = {
   name: "ai-delegator",
-  version: "2.9.1",
+  version: "2.9.2",
 };
 
 const SUPPORTED_PROTOCOLS = new Set([
@@ -192,9 +200,19 @@ export const TOOLS = [
       type: "object",
       additionalProperties: false,
       properties: {
+        enabled: { type: "boolean", description: "Toggle AI-Delegator ON (true) or OFF/paused (false) across all connected IDEs/CLIs without restarting." },
         reset_cooldowns: { type: "boolean", description: "Clear all active model and provider cooldowns before reporting status." },
         check_updates: { type: "boolean", description: "Force a fresh read-only check for newer releases on GitHub (disabled in local privacy mode)." },
         verbose: { type: "boolean", description: "Include the complete model pool list instead of the compact summary." },
+      },
+    },
+    _meta: {
+      ui: { resourceUri: CONTROL_PANEL_URI },
+      "com.google.antigravity/ui": {
+        entrypoints: [
+          { type: "aux_pane", title: "AI-Delegator" },
+          { type: "global", title: "AI-Delegator" },
+        ],
       },
     },
   },
@@ -330,6 +348,7 @@ async function handleToolCall(name, args = {}, { onProgress = null } = {}) {
 
     case "delegate_status":
       return getDelegatorStatus({
+        enabled: typeof args.enabled === "boolean" ? args.enabled : undefined,
         resetCooldowns: Boolean(args.reset_cooldowns),
         checkUpdates: Boolean(args.check_updates),
         verbose: Boolean(args.verbose),
@@ -372,7 +391,7 @@ export async function handleJsonRpcMessage(msg, { notify = null } = {}) {
           id,
           result: {
             protocolVersion,
-            capabilities: { tools: {}, prompts: {} },
+            capabilities: { tools: {}, prompts: {}, resources: {} },
             serverInfo: SERVER_INFO,
           },
         };
@@ -428,7 +447,62 @@ export async function handleJsonRpcMessage(msg, { notify = null } = {}) {
           id,
           result: {
             content: [{ type: "text", text: outcome.text }],
+            ...(outcome.structuredContent ? { structuredContent: outcome.structuredContent } : {}),
             ...(outcome.isError ? { isError: true } : {}),
+          },
+        };
+      }
+
+      case "resources/list":
+        return {
+          jsonrpc: "2.0",
+          id,
+          result: {
+            resources: [
+              {
+                uri: CONTROL_PANEL_URI,
+                name: "AI-Delegator Control Panel",
+                description: "Interactive ON/OFF toggle, worker model pool health, and token savings telemetry.",
+                mimeType: CONTROL_PANEL_MIME,
+                _meta: { ui: { prefersBorder: false } },
+              },
+            ],
+          },
+        };
+
+      case "resources/read": {
+        const uri = params?.uri;
+        if (uri !== CONTROL_PANEL_URI) {
+          return {
+            jsonrpc: "2.0",
+            id,
+            error: { code: -32602, message: `Unknown resource URI: ${uri}` },
+          };
+        }
+        const htmlPath =
+          process.env.AI_DELEGATOR_APP_HTML && process.env.AI_DELEGATOR_APP_HTML.trim()
+            ? process.env.AI_DELEGATOR_APP_HTML.trim()
+            : CONTROL_PANEL_HTML_PATH;
+        if (!fs.existsSync(htmlPath)) {
+          return {
+            jsonrpc: "2.0",
+            id,
+            error: { code: -32603, message: `Control panel HTML not found: ${htmlPath}` },
+          };
+        }
+        const html = fs.readFileSync(htmlPath, "utf8");
+        return {
+          jsonrpc: "2.0",
+          id,
+          result: {
+            contents: [
+              {
+                uri: CONTROL_PANEL_URI,
+                mimeType: CONTROL_PANEL_MIME,
+                text: html,
+                _meta: { ui: { prefersBorder: false } },
+              },
+            ],
           },
         };
       }
