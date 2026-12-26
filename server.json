@@ -2,8 +2,9 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.flenk41/ai-delegator",
   "title": "AI-Delegator",
-  "description": "Save 30-83% AI tokens without losing quality: offload heavy coding to OpenCode/Ollama behind a Git rollback gateway, MCP proxy & headless UI-QA.",
+  "description": "Save 30-83% AI tokens: delegate coding to OpenCode/Ollama with Git rollback, MCP proxy & UI-QA.",
   "version": "2.9.1",
+  "websiteUrl": "https://github.com/flenk41/ai-delegator",
   "repository": {
     "url": "https://github.com/flenk41/ai-delegator",
     "source": "github"
@@ -14,7 +15,24 @@
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "ai-delegator",
       "version": "2.9.1",
-      "transport": { "type": "stdio" }
+      "runtimeHint": "npx",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "AI_DELEGATOR_PRIVACY",
+          "description": "Privacy profile: free, private, or local (offline Ollama/LM Studio only).",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "AI_DELEGATOR_OPENCODE_BIN",
+          "description": "Optional explicit path to the opencode / opencode-cli binary.",
+          "isRequired": false,
+          "isSecret": false
+        }
+      ]
     }
   ]
 }

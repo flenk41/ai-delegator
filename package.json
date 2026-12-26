@@ -1,13 +1,25 @@
 {
   "name": "ai-delegator",
   "version": "2.9.1",
-  "description": "Universal MCP server & cross-client plugin that lets strong AI models delegate execution-heavy tasks to worker CLIs (OpenCode, etc.) through a hardened Git Safety Gateway with model rotation and privacy profiles.",
+  "mcpName": "io.github.flenk41/ai-delegator",
+  "description": "Save 30-83% of AI tokens without losing quality. Zero-dep MCP server & plugin: offload heavy coding to OpenCode/Ollama with Git rollback, MCP proxy & headless UI-QA.",
   "type": "module",
   "bin": {
     "ai-delegator": "./bin/ai-delegator.mjs",
     "ai-delegator-install": "./bin/install.mjs",
     "ai-delegator-ui-qa": "./bin/ui-qa.mjs"
   },
+  "files": [
+    "bin/",
+    "src/",
+    "skills/",
+    "templates/",
+    "assets/logo.svg",
+    "server.json",
+    "README.md",
+    "README.ru.md",
+    "LICENSE"
+  ],
   "scripts": {
     "start": "node ./bin/ai-delegator.mjs",
     "install-clients": "node ./bin/install.mjs",
@@ -16,17 +28,29 @@
   "engines": {
     "node": ">=18.0.0"
   },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/flenk41/ai-delegator.git"
+  },
+  "homepage": "https://github.com/flenk41/ai-delegator#readme",
+  "bugs": {
+    "url": "https://github.com/flenk41/ai-delegator/issues"
+  },
   "keywords": [
     "mcp",
+    "mcp-server",
+    "model-context-protocol",
     "ai-delegator",
     "opencode",
+    "ollama",
     "ai-agents",
     "token-optimization",
     "git-gateway",
     "antigravity",
     "cursor",
     "claude-code",
-    "claude-desktop"
+    "claude-desktop",
+    "windsurf"
   ],
   "license": "SEE LICENSE IN LICENSE"
 }
