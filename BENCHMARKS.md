@@ -112,9 +112,9 @@ Both Node.js ESM apps (0 external npm deps, REST API + Russian UI + `node:test`)
 
 ---
 
-## 7. Automated Test & Security Suite (`npm test` — `74/74` PASS)
+## 7. Automated Test & Security Suite (`npm test` — `77/77` PASS)
 
-AI-Delegator underwent **8 iterative adversarial audit rounds** and ships with **74 automated tests**:
+AI-Delegator underwent **8 iterative adversarial audit rounds** and ships with **77 automated tests**:
 
 - **Core, MCP & Model Rotation (`test/core.test.mjs`, `test/rotation.test.mjs`):** JSON-RPC 2.0 stdio protocol, JSONL parsing, cross-client installer, `priority` & `round-robin` rotation, `retry-after`, false `429` guard, persistent cooldowns, stall watchdog, and timeout failover.
 - **Git Safety Gateway & Security Hardening (`test/git-gateway.test.mjs`, `test/round4..8-hardening.test.mjs`, `test/v24-upgrades.test.mjs`, `test/updater.test.mjs`):** binary-safe surgical rollback (git + non-git up to 50,000 files), blob backups with GC, staged index preservation, Cyrillic/space paths, `git mv`, unborn HEAD, `headMoved` rollback, RCE `verifyCmd` block, monotonic fail-closed privacy, fail-closed `allowed_paths`, TOCTOU lockfile guard, BatBadBut defense, and privacy-safe GitHub update checks.

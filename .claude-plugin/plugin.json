@@ -1,6 +1,6 @@
 {
   "name": "ai-delegator",
-  "version": "2.9.0",
+  "version": "2.9.1",
   "description": "Zero-dependency MCP server, Zero-Loss MCP proxy (--wrap-mcp), headless browser UI QA (ui-qa.mjs), and Hardened Git Safety Gateway for multi-model coding delegation.",
   "author": {
     "name": "flenk41",

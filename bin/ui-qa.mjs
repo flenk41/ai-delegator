@@ -339,6 +339,19 @@ function buildAuditExpression(minContrast = 3.0) {
 }
 
 export async function runUiQa(options = {}) {
+  try {
+    return await _runUiQaOnce(options);
+  } catch (err) {
+    // Headless Chrome/Edge on busy Windows/CI hosts occasionally stalls on initial CDP handshake/navigate.
+    // Retry once cleanly before reporting failure.
+    if (/CDP timeout|Timed out waiting for headless browser CDP/i.test(String(err?.message || ""))) {
+      return await _runUiQaOnce(options);
+    }
+    throw err;
+  }
+}
+
+async function _runUiQaOnce(options = {}) {
   const {
     url,
     startCmd = null,
@@ -394,6 +407,10 @@ export async function runUiQa(options = {}) {
         "--no-default-browser-check",
         "--disable-extensions",
         "--disable-background-networking",
+        "--disable-background-timer-throttling",
+        "--disable-renderer-backgrounding",
+        "--disable-ipc-flooding-protection",
+        "--disable-features=Translate,OptimizationHints,MediaRouter",
         "--no-proxy-server",
         "--mute-audio",
         `--remote-debugging-port=${debugPort}`,
@@ -473,7 +490,7 @@ export async function runUiQa(options = {}) {
         });
       });
 
-      await client.send("Page.navigate", { url }, timeoutMs);
+      await client.send("Page.navigate", { url }, Math.min(timeoutMs, 12_000));
       await loadDone;
       if (settleMs > 0) await new Promise((r) => setTimeout(r, settleMs));
 
@@ -540,7 +557,14 @@ export async function runUiQa(options = {}) {
       defects: uniqueDefects,
     };
   } finally {
-    client?.close();
+    if (client) {
+      try {
+        await client.send("Browser.close", {}, 800);
+      } catch {
+        // fallback to forced killTree
+      }
+      client.close();
+    }
     killTree(browserProc);
     killTree(serverProc);
     await new Promise((r) => setTimeout(r, 150));

@@ -361,7 +361,7 @@ export function installAntigravity(options) {
   const pluginJson = {
     name: "ai-delegator",
     displayName: "AI-Delegator",
-    version: "2.9.0",
+    version: "2.9.1",
     description:
       "Delegate coding, refactoring, testing, and repo audits to worker CLIs (OpenCode) via MCP with a hardened Git Safety Gateway, model rotation, and privacy profiles.",
     logo: "assets/logo.svg",
@@ -646,7 +646,7 @@ export function generatePortableConfigs(options) {
     path.join(outDir, "claude-code-plugin", ".claude-plugin", "plugin.json"),
     {
       name: "ai-delegator",
-      version: "2.9.0",
+      version: "2.9.1",
       description:
         "Delegate execution-heavy coding tasks via AI-Delegator MCP with Git Safety Gateway, model rotation, and compact summaries.",
     },

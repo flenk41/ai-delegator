@@ -743,6 +743,7 @@ export async function capturePreRunGate(
   const preStaged = gitBefore.staged;
 
   let stashHash = null;
+  let indexTree = null;
   const dirtyBackups = {};
   const dirtyBlobBackups = {};
   const skippedLargeBackups = [];
@@ -750,6 +751,12 @@ export async function capturePreRunGate(
     const stashRes = await runGit(["stash", "create"], repoRoot);
     if (stashRes.code === 0 && stashRes.stdout.trim()) {
       stashHash = stashRes.stdout.trim();
+      // The stash's second parent records the index, independent of working files.
+      indexTree = `${stashHash}^2`;
+    } else if (preStaged.length > 0) {
+      // With no initial commit, stash create cannot save the index.
+      const tree = await runGit(["write-tree"], repoRoot);
+      if (tree.code === 0) indexTree = tree.stdout.trim();
     }
     for (const rel of new Set([...preDirty, ...preStaged, ...preUntracked])) {
       const full = path.join(repoRoot, rel);
@@ -788,6 +795,7 @@ export async function capturePreRunGate(
     repoRoot,
     head,
     stashHash,
+    indexTree,
     preUntracked,
     preDirty,
     preStaged,
@@ -812,6 +820,7 @@ export async function capturePreRunGate(
     createdAt,
     head,
     stashHash,
+    indexTree,
     worktreesBefore,
     preUntrackedSet: new Set(preUntracked),
     gitBefore,
@@ -1033,6 +1042,23 @@ export async function evaluatePostRunGate(
   } else if (preGate.isGit && preGate.gitBefore?.ok) {
     const gitAfter = await takeGitWorkingState(evalCwd);
     delta = diffGitWorkingStates(preGate.gitBefore, gitAfter, headDelta);
+    // Restaging can change just the index while status (e.g. MM) and file bytes stay identical.
+    if (preGate.indexTree && preGate.gitBefore.staged.length > 0) {
+      const diff = await runGit(
+        ["diff", "--cached", "--no-renames", "--name-only", "-z", preGate.indexTree, "--"],
+        evalCwd
+      );
+      if (diff.code === 0) {
+        const changed = new Set(delta.allChanged);
+        const stagedBefore = new Set(preGate.gitBefore.staged);
+        for (const rel of diff.stdout.split("\0")) {
+          if (stagedBefore.has(rel) && !changed.has(rel)) {
+            delta.modified.push(rel);
+            delta.allChanged.push(rel);
+          }
+        }
+      }
+    }
   } else {
     const { manifest: fsAfter, truncated } = takeFsManifest(evalCwd);
     fsTruncated = fsTruncated || truncated;
@@ -1353,6 +1379,21 @@ async function _rollbackGitSnapshotUnlocked(cwd, repoRoot, snapshotId, storePath
   }
 
   const runDelta = target.runDelta;
+  // Restore only the run's affected paths. Older snapshots stored just stashHash.
+  const indexPaths = runDelta?.allChanged?.filter((rel) => preStaged.has(rel)) ?? [...preStaged];
+  if (indexPaths.length > 0) {
+    const indexTree = target.indexTree || (target.stashHash && `${target.stashHash}^2`);
+    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})(?:\^2)?$/.test(indexTree)) {
+      return { isError: true, text: "Cannot restore staged changes: snapshot has no valid Git index reference." };
+    }
+    const reset = await runGit(
+      ["--literal-pathspecs", "reset", "-q", indexTree, "--", ...indexPaths],
+      root
+    );
+    if (reset.code !== 0) {
+      return { isError: true, text: `Cannot restore staged changes: ${reset.stderr.trim() || "git reset failed"}` };
+    }
+  }
   if (runDelta && Array.isArray(runDelta.allChanged)) {
     for (const rel of runDelta.created || []) {
       if (!preUntracked.has(rel)) {

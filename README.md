@@ -9,7 +9,7 @@
 
 <img width="875" height="565" alt="image" src="https://github.com/user-attachments/assets/d8ae0d3a-667a-443f-8b96-025fa84ed199" />
 
-# AI-Delegator v2.9.0 — Save 30–83% of Your AI Tokens Without Losing Quality
+# AI-Delegator v2.9.1 — Save 30–83% of Your AI Tokens Without Losing Quality
 
 🇬🇧 **English** | 🇷🇺 **[Русский](README.ru.md)** &nbsp; [![CI](https://github.com/flenk41/ai-delegator/actions/workflows/ci.yml/badge.svg)](https://github.com/flenk41/ai-delegator/actions/workflows/ci.yml)
 
@@ -186,7 +186,7 @@ Drop this in any project root to lock privacy, allowed folders, or specific loca
 npm test
 ```
 
-AI-Delegator ships with **74 automated tests** (`74/74 PASS`) covering MCP protocol, model rotation, Git Safety Gateway security hardening, headless browser UI-QA, and critic evidence verification.
+AI-Delegator ships with **77 automated tests** (`77/77 PASS`) covering MCP protocol, model rotation, Git Safety Gateway security hardening, headless browser UI-QA, and critic evidence verification.
 
 Full benchmark data and tables: **[BENCHMARKS.md](BENCHMARKS.md)** (🇷🇺 [BENCHMARKS.ru.md](BENCHMARKS.ru.md)).
 

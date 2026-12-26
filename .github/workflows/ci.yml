@@ -33,5 +33,5 @@ jobs:
           git config --global user.name "github-actions[bot]"
           git config --global user.email "github-actions[bot]@users.noreply.github.com"
 
-      - name: Run full test suite (74 tests)
+      - name: Run full test suite (77 tests)
         run: npm test

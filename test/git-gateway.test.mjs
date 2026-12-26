@@ -122,6 +122,110 @@ test("Surgical binary-safe rollback preserves user staged index, restores binari
   }
 });
 
+test("Regression: rollback restores distinct staged and working versions when the worker restages the same file", async () => {
+  const repo = makeRepo();
+  try {
+    const rel = "user-staged.txt";
+    const file = path.join(repo.dir, rel);
+    const stage = () => execFileSync("git", ["add", "--", rel], { cwd: repo.dir });
+    const readIndex = () => execFileSync("git", ["show", ":" + rel], { cwd: repo.dir, encoding: "utf8" });
+
+    fs.writeFileSync(file, "user staged\n");
+    stage();
+    const stagedBefore = readIndex();
+    fs.writeFileSync(file, "user working\n");
+    const workingBefore = fs.readFileSync(file, "utf8");
+    assert.notEqual(stagedBefore, workingBefore);
+    const pre = await capturePreRunGate(repo.dir, { mode: "snapshot", storePath: repo.snapshotsPath });
+
+    fs.writeFileSync(file, "worker staged\n");
+    stage();
+    assert.equal(readIndex(), "worker staged\n");
+    await evaluatePostRunGate(pre);
+    const rb = await rollbackGitSnapshot(repo.dir, pre.snapshotId, {
+      storePath: repo.snapshotsPath,
+      locksDir: repo.locksDir,
+    });
+
+    assert.equal(rb.isError, false, rb.text);
+    assert.equal(fs.readFileSync(file, "utf8"), workingBefore);
+    assert.equal(readIndex(), stagedBefore);
+  } finally {
+    repo.cleanup();
+  }
+});
+
+test("Regression: index-only edits before the first commit are detected and rolled back by literal path", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aidel-index-"));
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "aidel-index-st-"));
+  const storePath = path.join(stateDir, "snaps.json");
+  const git = (...args) => execFileSync("git", args, { cwd: dir, encoding: "utf8" });
+  const rel = "file[1].txt";
+  const file = path.join(dir, rel);
+  const other = path.join(dir, "file1.txt");
+  try {
+    git("init", "-q");
+    fs.writeFileSync(file, "staged\n");
+    fs.writeFileSync(other, "unrelated\n");
+    git("add", ".");
+    fs.writeFileSync(file, "working\n");
+    const pre = await capturePreRunGate(dir, { storePath });
+    assert.equal(pre.head, null);
+
+    fs.writeFileSync(file, "worker\n");
+    git("--literal-pathspecs", "add", "--", rel);
+    fs.writeFileSync(file, "working\n"); // Same AM status and working bytes as before.
+    const post = await evaluatePostRunGate(pre);
+    assert.deepEqual(post.delta.allChanged, [rel]);
+
+    // A user stages an unrelated change after the run. The rollback must leave it alone.
+    fs.writeFileSync(other, "later\n");
+    git("add", "file1.txt");
+    const rb = await rollbackGitSnapshot(dir, pre.snapshotId, {
+      storePath,
+      locksDir: path.join(stateDir, "locks"),
+    });
+    assert.equal(rb.isError, false, rb.text);
+    assert.equal(git("show", ":" + rel), "staged\n");
+    assert.equal(fs.readFileSync(file, "utf8"), "working\n");
+    assert.equal(git("show", ":file1.txt"), "later\n");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
+test("Regression: auto-rollback restores partial edits on a JSON worker error with exit code zero", async () => {
+  const repo = makeRepo();
+  try {
+    const file = path.join(repo.dir, "src", "app.mjs");
+    const before = fs.readFileSync(file, "utf8");
+    const result = await runDelegatedTask({
+      message: "Edit app",
+      cwd: repo.dir,
+      model: "opencode/deepseek-v4.1-flash-free",
+      autoRollbackOnFail: true,
+      allowFallback: false,
+      statePath: repo.statePath,
+      snapshotsPath: repo.snapshotsPath,
+      locksDir: repo.locksDir,
+      executor: async () => {
+        fs.writeFileSync(file, "partial edit\n");
+        const attempt = okAttempt("");
+        attempt.parsed.errors.push("Worker stopped mid-task");
+        return attempt;
+      },
+    });
+
+    assert.equal(result.isError, true);
+    assert.match(result.text, /Worker stopped mid-task/);
+    assert.equal(fs.readFileSync(file, "utf8"), before);
+    assert.match(result.text, /AUTO_ROLLBACK/);
+  } finally {
+    repo.cleanup();
+  }
+});
+
 test("Security: blocks RCE verifyCmd in .ai-delegator.json, enforces monotonic privacy, blocks .env & home cwd", async () => {
   const repo = makeRepo();
   const marker = path.join(repo.dir, "PWNED.txt");

@@ -94,7 +94,7 @@ test("v2.9 Agent Skills standard (skills/ Progressive Disclosure) & .claude-plug
   }
   const mp = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, ".claude-plugin/marketplace.json"), "utf8"));
   assert.equal(mp.name, "ai-delegator");
-  assert.equal(mp.plugins[0].version, "2.9.0");
+  assert.equal(mp.plugins[0].version, "2.9.1");
 
   const tmpHome = makeTempDir("aidel-v29-sk-");
   try {

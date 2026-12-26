@@ -112,9 +112,9 @@
 
 ---
 
-## 7. Автотесты и аудит безопасности (`npm test` — `74/74` PASS)
+## 7. Автотесты и аудит безопасности (`npm test` — `77/77` PASS)
 
-Плагин прошёл **8 итеративных раундов adversarial-аудита** и покрыт **74 автоматическими тестами**:
+Плагин прошёл **8 итеративных раундов adversarial-аудита** и покрыт **77 автоматическими тестами**:
 
 - **Ядро, MCP и ротация моделей (`test/core.test.mjs`, `test/rotation.test.mjs`):** JSON-RPC 2.0 stdio, парсер JSONL, кросс-клиентский установщик, ротация `priority` и `round-robin`, парсинг `retry-after`, защита от ложных `429`, персистентный cooldown, детектор зависаний и авто-переключение.
 - **Git Safety Gateway и безопасность (`test/git-gateway.test.mjs`, `test/round4..8-hardening.test.mjs`, `test/v24-upgrades.test.mjs`, `test/updater.test.mjs`):** бинарно-безопасный хирургический откат (git и не-git папки до 50 000 файлов), blob-бэкапы с GC, сохранение staged-индекса, кириллица и пробелы, `git mv`, unborn HEAD, откат коммитов воркера (`headMoved`), защита от RCE `verifyCmd`, строго монотонная приватность, fail-closed `allowed_paths`, TOCTOU lockfile, защита от BatBadBut и проверка обновлений на GitHub.

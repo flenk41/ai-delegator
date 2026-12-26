@@ -984,6 +984,10 @@ export async function discoverFreeModels(binPath, { forceRefresh = false } = {})
   return freeModels;
 }
 
+function workerSucceeded({ execResult, parsed }) {
+  return execResult.code === 0 && !execResult.timedOut && parsed.errors.length === 0;
+}
+
 export function formatCompactReport({
   parsed,
   execResult,
@@ -1016,11 +1020,7 @@ export function formatCompactReport({
     (gateEval?.scopeViolations?.length ?? 0) > 0 ||
     (verifyResult !== null && !verifyResult.passed);
 
-  const ok =
-    execResult.code === 0 &&
-    !execResult.timedOut &&
-    parsed.errors.length === 0 &&
-    !gateFailed;
+  const ok = workerSucceeded({ execResult, parsed }) && !gateFailed;
 
   const durationSec = (execResult.durationMs / 1000).toFixed(1);
 
@@ -2116,12 +2116,7 @@ export async function runDelegatedTask(options) {
       finalAttempt = attempt;
       cumulativeAttemptMs += Number(attempt.execResult?.durationMs || 0);
 
-      const ok =
-        attempt.execResult.code === 0 &&
-        !attempt.execResult.timedOut &&
-        attempt.parsed.errors.length === 0;
-
-      if (ok) {
+      if (workerSucceeded(attempt)) {
         if (candidateModel) markModelSuccess(candidateModel, { statePath });
         allRotatableFailures = false;
         break;
@@ -2408,7 +2403,7 @@ export async function runDelegatedTask(options) {
 
     let autoRolledBack = null;
     const workerFailedWithEdits =
-      (finalAttempt.execResult.timedOut || finalAttempt.execResult.code !== 0) &&
+      !workerSucceeded(finalAttempt) &&
       (gateEval?.delta?.allChanged?.length ?? 0) > 0;
     const shouldAutoRollback =
       autoRollbackOnFail &&
@@ -2790,7 +2785,7 @@ export async function getDelegatorStatus({
   const resolved = resolveOpenCodeBinary();
   const privacyProfile = resolvePrivacyProfile();
   const lines = [
-    `## AI-Delegator Status (v2.9.0 — Visual QA, Evidence & Zero-Loss)`,
+    `## AI-Delegator Status (v2.9.1 — Visual QA, Evidence & Zero-Loss)`,
     `- **platform:** ${process.platform} (${process.arch}) | **node:** ${process.version}`,
     `- **backend:** \`opencode\` | **binary:** ${resolved.path ? `\`${resolved.path}\` (${resolved.source})` : `NOT FOUND (${resolved.error})`}`,
     `- **privacy_profile:** \`${privacyProfile}\` | **rotation_strategy:** \`${getRotationStrategy()}\` | **worker_lang:** \`${resolveWorkerLang()}\``,
