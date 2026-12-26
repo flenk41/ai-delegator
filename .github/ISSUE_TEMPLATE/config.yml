@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a Security Vulnerability (Private)
+    url: https://github.com/flenk41/ai-delegator/security/advisories/new
+    about: Privately disclose security bugs instead of opening a public issue.
+  - name: Telegram Channel (@NeT CORP)
+    url: https://t.me/NETCORPS
+    about: Updates, discussions, and direct community announcements.

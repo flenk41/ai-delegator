@@ -1,0 +1,68 @@
+name: Bug Report
+description: Report a bug, crash, or unexpected behavior in AI-Delegator
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! For **security vulnerabilities**, please do NOT open a public issue — use [GitHub Security Advisories](https://github.com/flenk41/ai-delegator/security/advisories/new) or [@NeT CORP](https://t.me/NETCORPS) instead.
+
+  - type: input
+    id: version
+    attributes:
+      label: AI-Delegator Version
+      description: Output from `delegate_status` or `package.json` version
+      placeholder: "e.g. v2.9.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: client
+    attributes:
+      label: MCP Client / IDE
+      options:
+        - Antigravity
+        - Cursor
+        - Claude Code
+        - Claude Desktop
+        - Windsurf
+        - VS Code (Copilot)
+        - Cline / Roo Code
+        - Other MCP Client
+    validations:
+      required: true
+
+  - type: input
+    id: env
+    attributes:
+      label: OS & Node.js Version
+      placeholder: "e.g. Windows 11, Node.js v24.x, OpenCode CLI 1.x"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected to happen.
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run `...`
+        2. Call `delegate_task` with `...`
+        3. See error
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / `delegate_status` output
+      description: Please redact any API keys or private paths before pasting.
+      render: text
