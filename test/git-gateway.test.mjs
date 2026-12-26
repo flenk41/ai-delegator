@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { getLockFixture } from "./lock-fixture.mjs";
 
 import {
   acquireCwdWriteLock,
@@ -373,16 +373,14 @@ test("Worktree auto-detection, cross-process lock, path traversal defense, non-g
     assert.match(rWt.text, /Independent Verification.*PASS/);
 
     // 2. Cross-process lockfile live vs stale PID
-    const key = process.platform === "win32" ? path.resolve(repo.dir).toLowerCase() : path.resolve(repo.dir);
-    const hash = crypto.createHash("sha256").update(key).digest("hex").slice(0, 20);
-    fs.mkdirSync(repo.locksDir, { recursive: true });
-    const lockFile = path.join(repo.locksDir, `${hash}.lock`);
-    fs.writeFileSync(lockFile, JSON.stringify({ pid: process.pid, createdAt: Date.now(), cwd: key }));
+    const { lockFile, owner } = getLockFixture(repo);
+    fs.writeFileSync(lockFile, JSON.stringify(owner));
     assert.equal(acquireCwdWriteLock(repo.dir, { locksDir: repo.locksDir }), null);
-    fs.writeFileSync(lockFile, JSON.stringify({ pid: 99999999, createdAt: Date.now() - 1000, cwd: key }));
+    fs.writeFileSync(lockFile, JSON.stringify({ ...owner, pid: 99999999, createdAt: Date.now() - 1000 }));
     const rel = acquireCwdWriteLock(repo.dir, { locksDir: repo.locksDir });
     assert.equal(typeof rel, "function");
     rel();
+    assert.equal(fs.existsSync(lockFile), false);
 
     // 3. Path traversal & Windows case-insensitivity
     assert.equal(checkAllowedPaths(["SRC/App.mjs"], ["src/"], { caseInsensitive: true }).ok, true);

@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { getLockFixture } from "./lock-fixture.mjs";
 
 import {
   acquireCwdWriteLock,
@@ -72,18 +72,13 @@ test("Round 4 #1: cross-repo rollback is blocked when snapshotId belongs to a di
 test("Round 4 #2: fresh 0-byte lockfile is NOT stolen during TOCTOU race window", () => {
   const repo = makeSimpleRepo("aidel-r4lock-");
   try {
-    const key =
-      process.platform === "win32"
-        ? fs.realpathSync(repo.dir).toLowerCase()
-        : fs.realpathSync(repo.dir);
-    const hash = crypto.createHash("sha256").update(key).digest("hex").slice(0, 20);
-    fs.mkdirSync(repo.locksDir, { recursive: true });
-    const lockFile = path.join(repo.locksDir, `${hash}.lock`);
+    const { lockFile } = getLockFixture(repo);
 
     // Simulate another process having just created a 0-byte lockfile before writing PID
     fs.writeFileSync(lockFile, "");
     const stolen = acquireCwdWriteLock(repo.dir, { locksDir: repo.locksDir });
     assert.equal(stolen, null);
+    assert.equal(fs.statSync(lockFile).size, 0);
 
     // If the empty lockfile is older than 5s (truly orphaned), it IS recovered
     const oldTime = new Date(Date.now() - 10_000);
@@ -91,6 +86,7 @@ test("Round 4 #2: fresh 0-byte lockfile is NOT stolen during TOCTOU race window"
     const recovered = acquireCwdWriteLock(repo.dir, { locksDir: repo.locksDir });
     assert.equal(typeof recovered, "function");
     recovered();
+    assert.equal(fs.existsSync(lockFile), false);
   } finally {
     repo.cleanup();
   }
