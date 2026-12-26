@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -248,29 +248,55 @@ export function runToggleCli(
     }
     const stopRequested = positional.slice(1).some((a) => /^(?:--stop|stop|close|off|kill)$/i.test(a));
     const toggleFile = getToggleStatePath(statePath, env);
-    const psArgs = [
-      "-NoProfile",
-      "-ExecutionPolicy",
-      "Bypass",
-      "-STA",
-      "-WindowStyle",
-      "Hidden",
-      "-File",
-      HUD_PS1_PATH,
-      "-ToggleFile",
-      toggleFile,
-    ];
-    if (stopRequested) psArgs.push("-Stop");
-    const child = spawn("powershell.exe", psArgs, {
-      detached: true,
-      stdio: "ignore",
-      windowsHide: true,
-    });
-    child.unref();
+    const pidFile = path.join(path.dirname(toggleFile), "hud.pid");
+
+    if (stopRequested) {
+      let stopped = false;
+      try {
+        if (fs.existsSync(pidFile)) {
+          const rawPid = fs.readFileSync(pidFile, "utf8").trim();
+          if (/^\d+$/.test(rawPid)) {
+            try {
+              process.kill(Number(rawPid));
+              stopped = true;
+            } catch {
+              // already exited
+            }
+          }
+          fs.rmSync(pidFile, { force: true });
+        }
+      } catch {
+        // ignore
+      }
+      if (jsonMode) {
+        stdout.write(`${JSON.stringify({ hud: "stopped", wasRunning: stopped, toggleFile })}\n`);
+      } else {
+        stdout.write(stopped ? "[AI-Delegator] Floating HUD closed.\n" : "[AI-Delegator] Floating HUD was not running.\n");
+      }
+      return { handled: true, exitCode: 0 };
+    }
+
+    const launchRes = spawnSync(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-WindowStyle",
+        "Hidden",
+        "-Command",
+        "Start-Process powershell.exe -WindowStyle Hidden -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-STA','-WindowStyle','Hidden','-File',$env:AIDEL_HUD_PS1,'-ToggleFile',$env:AIDEL_HUD_TOGGLE)",
+      ],
+      {
+        env: { ...env, AIDEL_HUD_PS1: HUD_PS1_PATH, AIDEL_HUD_TOGGLE: toggleFile },
+        windowsHide: true,
+        encoding: "utf8",
+      }
+    );
+    if (launchRes.status !== 0) {
+      stderr.write(`Failed to launch floating HUD: ${launchRes.stderr || launchRes.error?.message || "unknown error"}\n`);
+      return { handled: true, exitCode: 1 };
+    }
     if (jsonMode) {
-      stdout.write(`${JSON.stringify({ hud: stopRequested ? "stopped" : "started", toggleFile })}\n`);
-    } else if (stopRequested) {
-      stdout.write("[AI-Delegator] Floating HUD closed.\n");
+      stdout.write(`${JSON.stringify({ hud: "started", toggleFile })}\n`);
     } else {
       stdout.write(
         "[AI-Delegator] Floating HUD pill launched (Always-on-Top). Click to toggle ON/OFF, drag anywhere above Codex/Cursor/Antigravity, right-click for snap/close.\n"
