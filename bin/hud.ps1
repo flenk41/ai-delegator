@@ -48,6 +48,13 @@ using System.Runtime.InteropServices;
 using System.Text;
 
 public static class AiDelWin32 {
+  public const int GWL_EXSTYLE       = -20;
+  public const int WS_EX_TOOLWINDOW  = 0x00000080;
+  public const int WS_EX_NOACTIVATE  = 0x08000000;
+  public const uint GA_ROOTOWNER     = 3;
+  public const int WM_MOUSEACTIVATE  = 0x0021;
+  public const int MA_NOACTIVATE     = 3;
+
   [StructLayout(LayoutKind.Sequential)]
   public struct RECT {
     public int Left;
@@ -58,6 +65,9 @@ public static class AiDelWin32 {
 
   [DllImport("user32.dll")]
   public static extern IntPtr GetForegroundWindow();
+
+  [DllImport("user32.dll")]
+  public static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
 
   [DllImport("user32.dll")]
   [return: MarshalAs(UnmanagedType.Bool)]
@@ -77,6 +87,30 @@ public static class AiDelWin32 {
   [DllImport("user32.dll", CharSet = CharSet.Unicode)]
   public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
 
+  [DllImport("user32.dll", EntryPoint = "GetWindowLongPtr")]
+  private static extern IntPtr GetWindowLongPtr64(IntPtr hWnd, int nIndex);
+
+  [DllImport("user32.dll", EntryPoint = "SetWindowLongPtr")]
+  private static extern IntPtr SetWindowLongPtr64(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
+
+  [DllImport("user32.dll", EntryPoint = "GetWindowLong")]
+  private static extern int GetWindowLong32(IntPtr hWnd, int nIndex);
+
+  [DllImport("user32.dll", EntryPoint = "SetWindowLong")]
+  private static extern int SetWindowLong32(IntPtr hWnd, int nIndex, int dwNewLong);
+
+  public static void MakeNoActivateToolWindow(IntPtr hWnd) {
+    if (IntPtr.Size == 8) {
+      long cur = GetWindowLongPtr64(hWnd, GWL_EXSTYLE).ToInt64();
+      long next = cur | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+      SetWindowLongPtr64(hWnd, GWL_EXSTYLE, new IntPtr(next));
+    } else {
+      int cur = GetWindowLong32(hWnd, GWL_EXSTYLE);
+      int next = cur | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+      SetWindowLong32(hWnd, GWL_EXSTYLE, next);
+    }
+  }
+
   public static string GetTitle(IntPtr hWnd) {
     var sb = new StringBuilder(256);
     GetWindowText(hWnd, sb, sb.Capacity);
@@ -85,9 +119,9 @@ public static class AiDelWin32 {
 }
 "@
 
-  # Supported AI / IDE / CLI desktop apps for smart docking & auto-hide
-  $TARGET_PROC_RE  = '^(?:antigravity|codex|chatgpt|cursor|claude|code|code - insiders|windsurf|windowsterminal|wt|opencode)$'
-  $TARGET_TITLE_RE = '(?:Antigravity|Codex|Cursor|Claude|Windsurf|OpenCode)'
+  # Supported AI / IDE desktop apps (never leaks onto browsers, games, Discord, Telegram, Desktop)
+  $TARGET_PROC_RE  = '^(?:antigravity|codex|chatgpt|cursor|claude|code|code - insiders|windsurf|opencode)$'
+  $TARGET_TITLE_RE = '(?:Antigravity|Codex|Cursor|Claude Code|Windsurf|OpenCode)'
 
   function Read-ToggleState {
     if ($env:AI_DELEGATOR_ENABLED) {
@@ -114,7 +148,7 @@ public static class AiDelWin32 {
     $payload = @{
       enabled   = $nextEnabled
       updatedAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
-      reason    = if ($nextEnabled) { $null } else { "Paused via HUD pill" }
+      reason    = if ($nextEnabled) { $null } else { "Paused via HUD" }
     } | ConvertTo-Json -Depth 3
     $tmp = "$ToggleFile.$PID.tmp"
     [System.IO.File]::WriteAllText($tmp, "$payload`n", (New-Object System.Text.UTF8Encoding($false)))
@@ -127,20 +161,12 @@ public static class AiDelWin32 {
   }
 
   function Load-HudConfig {
-    $cfg = @{
-      autoHide = $true
-      apps     = @{}
-      fallback = $null
-    }
+    $cfg = @{ apps = @{} }
     try {
       if (Test-Path $PosFile) {
         $raw = (Get-Content $PosFile -Raw -Encoding UTF8).Trim()
         if ($raw) {
           $parsed = $raw | ConvertFrom-Json
-          if ($null -ne $parsed.autoHide) { $cfg.autoHide = [bool]$parsed.autoHide }
-          if ($null -ne $parsed.fallback) {
-            $cfg.fallback = @{ left = [double]$parsed.fallback.left; top = [double]$parsed.fallback.top }
-          }
           if ($null -ne $parsed.apps) {
             foreach ($prop in $parsed.apps.PSObject.Properties) {
               $v = $prop.Value
@@ -173,44 +199,55 @@ public static class AiDelWin32 {
     return @{ sx = 1.0; sy = 1.0 }
   }
 
+  # Lightweight PID -> appKey cache so 50ms tick does zero repeated Get-Process calls
+  $script:procCache = @{}
+
   function Resolve-WindowApp([IntPtr]$hwnd) {
     if ($hwnd -eq [IntPtr]::Zero) { return $null }
+    $root = [AiDelWin32]::GetAncestor($hwnd, [AiDelWin32]::GA_ROOTOWNER)
+    if ($root -ne [IntPtr]::Zero) { $hwnd = $root }
+
+    if (-not [AiDelWin32]::IsWindowVisible($hwnd)) { return $null }
+    if ([AiDelWin32]::IsIconic($hwnd)) { return $null }
+
     [uint32]$procId = 0
     [void][AiDelWin32]::GetWindowThreadProcessId($hwnd, [ref]$procId)
-    if ($procId -eq 0) { return $null }
-    $proc = Get-Process -Id $procId -ErrorAction SilentlyContinue
-    if ($null -eq $proc) { return $null }
-    $pname = $proc.ProcessName.ToLower()
-    $title = [AiDelWin32]::GetTitle($hwnd)
+    if ($procId -eq 0 -or $procId -eq $PID) { return $null }
 
-    $isMatch = ($pname -match $TARGET_PROC_RE) -or ($title -match $TARGET_TITLE_RE)
-    if (-not $isMatch) { return $null }
-
-    # Normalize logical app key for separate per-app dock offsets
-    $appKey = if ($pname -match 'antigravity' -or $title -match 'Antigravity') { "antigravity" }
-              elseif ($pname -match 'codex|chatgpt' -or $title -match 'Codex') { "codex" }
-              elseif ($pname -match 'cursor' -or $title -match 'Cursor') { "cursor" }
-              elseif ($pname -match 'claude' -or $title -match 'Claude') { "claude" }
-              elseif ($pname -match 'windsurf' -or $title -match 'Windsurf') { "windsurf" }
-              else { $pname }
+    $cached = $script:procCache[$procId]
+    if ($null -eq $cached) {
+      $proc = Get-Process -Id $procId -ErrorAction SilentlyContinue
+      if ($null -eq $proc) { return $null }
+      $pname = $proc.ProcessName.ToLower()
+      $title = [AiDelWin32]::GetTitle($hwnd)
+      $isMatch = ($pname -match $TARGET_PROC_RE) -or ($title -match $TARGET_TITLE_RE)
+      $appKey = if (-not $isMatch) { "" }
+                elseif ($pname -match 'antigravity' -or $title -match 'Antigravity') { "antigravity" }
+                elseif ($pname -match 'codex|chatgpt' -or $title -match 'Codex') { "codex" }
+                elseif ($pname -match 'cursor' -or $title -match 'Cursor') { "cursor" }
+                elseif ($pname -match 'claude' -or $title -match 'Claude') { "claude" }
+                elseif ($pname -match 'windsurf' -or $title -match 'Windsurf') { "windsurf" }
+                else { $pname }
+      $script:procCache[$procId] = $appKey
+      $cached = $appKey
+    }
+    if (-not $cached) { return $null }
 
     $rect = New-Object AiDelWin32+RECT
     if (-not [AiDelWin32]::GetWindowRect($hwnd, [ref]$rect)) { return $null }
-    if (($rect.Right - $rect.Left) -lt 320 -or ($rect.Bottom - $rect.Top) -lt 240) { return $null }
+    if (($rect.Right - $rect.Left) -lt 360 -or ($rect.Bottom - $rect.Top) -lt 260) { return $null }
 
     return @{
       hwnd   = $hwnd
-      appKey = $appKey
+      appKey = $cached
       rect   = $rect
     }
   }
 
-  # Default per-app dock offsets (dxRight = distance from window right edge to HUD right edge,
-  # dyBottom = distance from window bottom edge to HUD bottom edge, in WPF DIP)
   function Get-DefaultDock($appKey) {
     switch ($appKey) {
-      "antigravity" { return @{ dxRight = 24.0; dyBottom = 165.0 } } # Right empty area below Overview / Artifacts
-      "codex"       { return @{ dxRight = 28.0; dyBottom = 115.0 } } # Right dark panel of Codex
+      "antigravity" { return @{ dxRight = 24.0; dyBottom = 170.0 } } # Right empty column below Artifacts
+      "codex"       { return @{ dxRight = 28.0; dyBottom = 115.0 } } # Right panel of Codex
       "cursor"      { return @{ dxRight = 24.0; dyBottom = 110.0 } }
       default       { return @{ dxRight = 24.0; dyBottom = 110.0 } }
     }
@@ -220,35 +257,37 @@ public static class AiDelWin32 {
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="AI-Delegator HUD"
-        Width="212" Height="42"
+        Width="196" Height="38"
+        Left="-9999" Top="-9999"
         WindowStyle="None"
         AllowsTransparency="True"
         Background="Transparent"
         Topmost="True"
+        ShowActivated="False"
         ShowInTaskbar="False"
+        Focusable="False"
         ResizeMode="NoResize"
         UseLayoutRounding="True">
   <Border x:Name="PillBorder"
-          CornerRadius="12"
-          Background="#F014161F"
+          CornerRadius="10"
+          Background="#F214151C"
           BorderBrush="#5522C55E"
-          BorderThickness="1.3"
-          Padding="12,0,10,0"
+          BorderThickness="1.2"
+          Padding="11,0,10,0"
           Cursor="Hand">
     <Border.Effect>
-      <DropShadowEffect BlurRadius="14" ShadowDepth="2" Opacity="0.52" Color="#000000"/>
+      <DropShadowEffect BlurRadius="10" ShadowDepth="1" Opacity="0.45" Color="#000000"/>
     </Border.Effect>
     <Grid>
       <Grid.ColumnDefinitions>
         <ColumnDefinition Width="Auto"/>
         <ColumnDefinition Width="*"/>
         <ColumnDefinition Width="Auto"/>
-        <ColumnDefinition Width="Auto"/>
       </Grid.ColumnDefinitions>
 
       <Ellipse x:Name="StatusDot"
                Grid.Column="0"
-               Width="9" Height="9"
+               Width="8" Height="8"
                Fill="#22C55E"
                VerticalAlignment="Center"
                Margin="0,0,9,0"/>
@@ -258,40 +297,29 @@ public static class AiDelWin32 {
                    Text="AI-Delegator"
                    Foreground="#E2E8F0"
                    FontFamily="Segoe UI"
-                   FontSize="12"
+                   FontSize="11.5"
                    FontWeight="SemiBold"/>
         <TextBlock x:Name="SubText"
                    Text="Active"
                    Foreground="#64748B"
                    FontFamily="Segoe UI"
-                   FontSize="9.5"/>
+                   FontSize="9"/>
       </StackPanel>
 
       <Border x:Name="StateBadge"
               Grid.Column="2"
-              CornerRadius="8"
+              CornerRadius="7"
               Background="#2422C55E"
-              Padding="8,3,8,3"
+              Padding="8,2.5,8,2.5"
               VerticalAlignment="Center"
-              Margin="6,0,6,0">
+              Margin="8,0,0,0">
         <TextBlock x:Name="StateText"
                    Text="ON"
                    Foreground="#4ADE80"
                    FontFamily="Consolas"
-                   FontSize="11"
+                   FontSize="10.5"
                    FontWeight="Bold"/>
       </Border>
-
-      <TextBlock x:Name="CloseBtn"
-                 Grid.Column="3"
-                 Text="&#215;"
-                 Foreground="#64748B"
-                 FontFamily="Segoe UI"
-                 FontSize="14"
-                 FontWeight="Bold"
-                 VerticalAlignment="Center"
-                 Padding="3,0,1,1"
-                 ToolTip="Close HUD (run 'ai-delegator hud' to reopen)"/>
     </Grid>
   </Border>
 </Window>
@@ -305,7 +333,6 @@ public static class AiDelWin32 {
   $subText    = $win.FindName("SubText")
   $stateBadge = $win.FindName("StateBadge")
   $stateText  = $win.FindName("StateText")
-  $closeBtn   = $win.FindName("CloseBtn")
 
   $bc = New-Object System.Windows.Media.BrushConverter
   $script:hudCfg = Load-HudConfig
@@ -313,33 +340,38 @@ public static class AiDelWin32 {
   $script:myHwnd = [IntPtr]::Zero
   $script:activeTarget = $null
   $script:isUserDragging = $false
+  $script:lastRectSig = ""
 
   function Update-Visuals([bool]$on) {
     $script:isEnabled = $on
-    $appLabel = if ($null -ne $script:activeTarget) { $script:activeTarget.appKey } else { "all CLIs" }
+    $appLabel = if ($null -ne $script:activeTarget) { $script:activeTarget.appKey } else { "IDE" }
     if ($on) {
-      $pillBorder.BorderBrush = $bc.ConvertFromString("#6622C55E")
+      $pillBorder.BorderBrush = $bc.ConvertFromString("#5E22C55E")
       $statusDot.Fill         = $bc.ConvertFromString("#22C55E")
-      $stateBadge.Background  = $bc.ConvertFromString("#2622C55E")
+      $stateBadge.Background  = $bc.ConvertFromString("#2422C55E")
       $stateText.Foreground   = $bc.ConvertFromString("#4ADE80")
       $stateText.Text         = "ON"
-      $subText.Text           = "Docked: $appLabel"
-      $pillBorder.ToolTip     = "AI-Delegator: ON (click to pause across Antigravity, Codex, Cursor, Claude; drag to position for $appLabel)"
+      $subText.Text           = "Active ($appLabel)"
+      $pillBorder.ToolTip     = "AI-Delegator ON - click to pause (drag to position for $appLabel; right-click for menu)"
     } else {
-      $pillBorder.BorderBrush = $bc.ConvertFromString("#66EF4444")
+      $pillBorder.BorderBrush = $bc.ConvertFromString("#5EEF4444")
       $statusDot.Fill         = $bc.ConvertFromString("#EF4444")
-      $stateBadge.Background  = $bc.ConvertFromString("#26EF4444")
+      $stateBadge.Background  = $bc.ConvertFromString("#24EF4444")
       $stateText.Foreground   = $bc.ConvertFromString("#F87171")
       $stateText.Text         = "OFF"
       $subText.Text           = "Paused ($appLabel)"
-      $pillBorder.ToolTip     = "AI-Delegator: OFF / PAUSED (click to resume across all IDEs & CLIs; drag to move)"
+      $pillBorder.ToolTip     = "AI-Delegator OFF - click to resume (drag to position for $appLabel; right-click for menu)"
     }
   }
 
-  function Position-ForTarget($target) {
+  function Position-ForTarget($target, [bool]$force = $false) {
     if ($null -eq $target) { return }
-    $dpi = Get-DpiScale $win
     $r = $target.rect
+    $sig = "$($target.appKey):$($r.Left),$($r.Top),$($r.Right),$($r.Bottom)"
+    if (-not $force -and $sig -eq $script:lastRectSig) { return }
+    $script:lastRectSig = $sig
+
+    $dpi = Get-DpiScale $win
     $winLeft   = $r.Left   * $dpi.sx
     $winTop    = $r.Top    * $dpi.sy
     $winRight  = $r.Right  * $dpi.sx
@@ -354,7 +386,6 @@ public static class AiDelWin32 {
     $nextLeft = $winRight - $win.Width - $dock.dxRight
     $nextTop  = $winBottom - $win.Height - $dock.dyBottom
 
-    # Clamp neatly inside target window bounds
     $minLeft = $winLeft + 8
     $maxLeft = [math]::Max($minLeft, $winRight - $win.Width - 8)
     $minTop  = $winTop + 36
@@ -365,34 +396,22 @@ public static class AiDelWin32 {
   }
 
   function Save-CurrentDockOffset {
-    if ($null -ne $script:activeTarget) {
-      $dpi = Get-DpiScale $win
-      $rect = New-Object AiDelWin32+RECT
-      if ([AiDelWin32]::GetWindowRect($script:activeTarget.hwnd, [ref]$rect)) {
-        $winRight  = $rect.Right  * $dpi.sx
-        $winBottom = $rect.Bottom * $dpi.sy
-        $script:hudCfg.apps[$script:activeTarget.appKey] = @{
-          dxRight  = [math]::Round($winRight - $win.Width - $win.Left)
-          dyBottom = [math]::Round($winBottom - $win.Height - $win.Top)
-        }
+    if ($null -eq $script:activeTarget) { return }
+    $dpi = Get-DpiScale $win
+    $rect = New-Object AiDelWin32+RECT
+    if ([AiDelWin32]::GetWindowRect($script:activeTarget.hwnd, [ref]$rect)) {
+      $winRight  = $rect.Right  * $dpi.sx
+      $winBottom = $rect.Bottom * $dpi.sy
+      $script:hudCfg.apps[$script:activeTarget.appKey] = @{
+        dxRight  = [math]::Round($winRight - $win.Width - $win.Left)
+        dyBottom = [math]::Round($winBottom - $win.Height - $win.Top)
       }
-    } else {
-      $script:hudCfg.fallback = @{ left = [math]::Round($win.Left); top = [math]::Round($win.Top) }
+      $script:lastRectSig = ""
+      Save-HudConfig $script:hudCfg
     }
-    Save-HudConfig $script:hudCfg
   }
 
-  # Initial placement on primary screen before first foreground tick
-  $wa = [System.Windows.SystemParameters]::WorkArea
-  if ($null -ne $script:hudCfg.fallback) {
-    $win.Left = $script:hudCfg.fallback.left
-    $win.Top  = $script:hudCfg.fallback.top
-  } else {
-    $win.Left = [math]::Round($wa.Right - $win.Width - 28)
-    $win.Top  = [math]::Round($wa.Bottom - $win.Height - 165)
-  }
-
-  # Right-click context menu
+  # Right-click context menu (no visible X button on the pill itself)
   $ctxMenu = New-Object System.Windows.Controls.ContextMenu
 
   $miToggle = New-Object System.Windows.Controls.MenuItem
@@ -403,25 +422,13 @@ public static class AiDelWin32 {
     Update-Visuals $next
   })
 
-  $miAutoHide = New-Object System.Windows.Controls.MenuItem
-  $miAutoHide.Header = "Auto-hide outside IDE / Codex"
-  $miAutoHide.IsCheckable = $true
-  $miAutoHide.IsChecked = [bool]$script:hudCfg.autoHide
-  $miAutoHide.Add_Click({
-    $script:hudCfg.autoHide = [bool]$miAutoHide.IsChecked
-    Save-HudConfig $script:hudCfg
-    if (-not $script:hudCfg.autoHide) {
-      $win.Visibility = [System.Windows.Visibility]::Visible
-    }
-  })
-
   $miSnapRight = New-Object System.Windows.Controls.MenuItem
-  $miSnapRight.Header = "Snap: Right Panel (default)"
+  $miSnapRight.Header = "Snap: Right Panel"
   $miSnapRight.Add_Click({
     if ($null -ne $script:activeTarget) {
       $script:hudCfg.apps[$script:activeTarget.appKey] = Get-DefaultDock $script:activeTarget.appKey
       Save-HudConfig $script:hudCfg
-      Position-ForTarget $script:activeTarget
+      Position-ForTarget $script:activeTarget $true
     }
   })
 
@@ -437,16 +444,15 @@ public static class AiDelWin32 {
         dyBottom = 115.0
       }
       Save-HudConfig $script:hudCfg
-      Position-ForTarget $script:activeTarget
+      Position-ForTarget $script:activeTarget $true
     }
   })
 
   $miClose = New-Object System.Windows.Controls.MenuItem
-  $miClose.Header = "Close HUD"
+  $miClose.Header = "Stop HUD (ai-delegator hud stop)"
   $miClose.Add_Click({ $win.Close() })
 
   [void]$ctxMenu.Items.Add($miToggle)
-  [void]$ctxMenu.Items.Add($miAutoHide)
   [void]$ctxMenu.Items.Add((New-Object System.Windows.Controls.Separator))
   [void]$ctxMenu.Items.Add($miSnapRight)
   [void]$ctxMenu.Items.Add($miSnapChat)
@@ -454,23 +460,13 @@ public static class AiDelWin32 {
   [void]$ctxMenu.Items.Add($miClose)
   $pillBorder.ContextMenu = $ctxMenu
 
-  # Hover feedback on close button
-  $closeBtn.Add_MouseEnter({ $closeBtn.Foreground = $bc.ConvertFromString("#F8FAFC") })
-  $closeBtn.Add_MouseLeave({ $closeBtn.Foreground = $bc.ConvertFromString("#64748B") })
-  $closeBtn.Add_MouseLeftButtonDown({
-    param($s, $e)
-    $e.Handled = $true
-    $win.Close()
-  })
-
-  # Smart click vs drag: drag repositions and saves per-app dock offset; click toggles ON/OFF
+  # Click toggles ON/OFF without stealing focus; drag repositions & saves per-app dock offset
   $script:downScreenPt = $null
   $script:downWinLeft  = 0.0
   $script:downWinTop   = 0.0
 
   $pillBorder.Add_MouseLeftButtonDown({
     param($s, $e)
-    if ($e.Source -eq $closeBtn) { return }
     $script:downScreenPt   = $win.PointToScreen($e.GetPosition($win))
     $script:downWinLeft    = $win.Left
     $script:downWinTop     = $win.Top
@@ -509,32 +505,47 @@ public static class AiDelWin32 {
     $script:downScreenPt   = $null
   })
 
+  # Apply WS_EX_NOACTIVATE + WS_EX_TOOLWINDOW and block WM_MOUSEACTIVATE so clicking never steals chat focus
   $win.Add_SourceInitialized({
     $helper = New-Object System.Windows.Interop.WindowInteropHelper($win)
     $script:myHwnd = $helper.Handle
+    [AiDelWin32]::MakeNoActivateToolWindow($script:myHwnd)
+    $hwndSrc = [System.Windows.Interop.HwndSource]::FromHwnd($script:myHwnd)
+    if ($null -ne $hwndSrc) {
+      $hook = [System.Windows.Interop.HwndSourceHook]{
+        param([IntPtr]$h, [int]$msg, [IntPtr]$wParam, [IntPtr]$lParam, [ref]$handled)
+        if ($msg -eq [AiDelWin32]::WM_MOUSEACTIVATE) {
+          $handled.Value = $true
+          return [IntPtr]([AiDelWin32]::MA_NOACTIVATE)
+        }
+        return [IntPtr]::Zero
+      }
+      $hwndSrc.AddHook($hook)
+    }
   })
 
-  # Fast 250ms tick: tracks foreground IDE/Codex window + syncs toggle.json live
+  # 50ms tight window glue: hides instantly on minimize/switch, moves smoothly with Antigravity/Codex
   $script:tickCount = 0
   $timer = New-Object System.Windows.Threading.DispatcherTimer
-  $timer.Interval = [TimeSpan]::FromMilliseconds(250)
+  $timer.Interval = [TimeSpan]::FromMilliseconds(50)
   $timer.Add_Tick({
     $script:tickCount++
 
-    # 1. Sync toggle.json every 1s
-    if (($script:tickCount % 4) -eq 0) {
+    # Sync toggle.json every 1s & prune process cache every 30s
+    if (($script:tickCount % 20) -eq 0) {
       $live = Read-ToggleState
       if ($live -ne $script:isEnabled) {
         Update-Visuals $live
       }
     }
+    if (($script:tickCount % 600) -eq 0) {
+      $script:procCache.Clear()
+    }
 
     if ($script:isUserDragging) { return }
 
-    # 2. Smart window docking + auto-hide
     $fg = [AiDelWin32]::GetForegroundWindow()
     if ($fg -eq $script:myHwnd -and $script:myHwnd -ne [IntPtr]::Zero) {
-      # Keep showing while user clicks/interacts with the pill itself
       return
     }
 
@@ -542,7 +553,7 @@ public static class AiDelWin32 {
     if ($null -ne $target) {
       $appChanged = ($null -eq $script:activeTarget) -or ($script:activeTarget.appKey -ne $target.appKey)
       $script:activeTarget = $target
-      Position-ForTarget $target
+      Position-ForTarget $target $appChanged
       if ($appChanged) {
         Update-Visuals $script:isEnabled
       }
@@ -550,14 +561,9 @@ public static class AiDelWin32 {
         $win.Visibility = [System.Windows.Visibility]::Visible
       }
     } else {
-      if ($script:hudCfg.autoHide) {
-        if ($win.Visibility -eq [System.Windows.Visibility]::Visible) {
-          $win.Visibility = [System.Windows.Visibility]::Hidden
-        }
-      } else {
-        if ($win.Visibility -ne [System.Windows.Visibility]::Visible) {
-          $win.Visibility = [System.Windows.Visibility]::Visible
-        }
+      # Immediately hide when minimized, unfocused, or switched to any browser/game/app
+      if ($win.Visibility -eq [System.Windows.Visibility]::Visible) {
+        $win.Visibility = [System.Windows.Visibility]::Hidden
       }
     }
   })
@@ -569,6 +575,7 @@ public static class AiDelWin32 {
   })
 
   Update-Visuals $script:isEnabled
+  # Start hidden and let the 50ms tick reveal it cleanly attached to the active AI app
   [void]$win.ShowDialog()
 } finally {
   Remove-Item $pidFile -Force -ErrorAction SilentlyContinue
