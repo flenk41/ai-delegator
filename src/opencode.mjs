@@ -253,7 +253,8 @@ export function resolveNpmCmdShimTarget(cmdPath) {
     const content = fs.readFileSync(cmdPath, "utf8");
     const match = content.match(/"%dp0%\\([^"]+\.(?:m?js|cjs))"/i);
     if (!match) return null;
-    const resolved = path.resolve(path.dirname(cmdPath), match[1]);
+    const relTarget = match[1].replace(/\\/g, path.sep);
+    const resolved = path.resolve(path.dirname(cmdPath), relTarget);
     return fs.existsSync(resolved) ? resolved : null;
   } catch {
     return null;
