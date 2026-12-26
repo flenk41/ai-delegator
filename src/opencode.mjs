@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   acquireCwdWriteLock,
+  canonicalPath,
   capturePreRunGate,
   evaluatePostRunGate,
   getGitTopLevel,
@@ -582,6 +583,7 @@ export async function getGitDiffSummary(cwd, options = {}) {
   }
 
   // Support both cwd-relative AND repo-root-relative paths (including deleted files reported in Git Gateway Alerts!)
+  cwd = canonicalPath(cwd);
   const repoRoot = await getGitTopLevel(cwd);
   let gitCwd = cwd;
   let resolvedPaths = cleanPaths;
@@ -2287,7 +2289,7 @@ export async function runDelegatedTask(options) {
     if (gateEval?.detectedWorktree) {
       inspectCwd = gateEval.evalCwd;
       if (preGate?.repoRoot) {
-        const sub = path.relative(preGate.repoRoot, cwd);
+        const sub = path.relative(canonicalPath(preGate.repoRoot), canonicalPath(cwd));
         if (sub && !sub.startsWith("..")) {
           const wtSub = path.join(gateEval.evalCwd, sub);
           if (fs.existsSync(wtSub)) inspectCwd = wtSub;

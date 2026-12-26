@@ -117,13 +117,19 @@ function getCacheRoot() {
   return path.join(baseCache, "ai-delegator");
 }
 
-function normalizeLockKey(cwd) {
-  let resolved = path.resolve(cwd);
+export function canonicalPath(p) {
+  const resolved = path.resolve(p);
   try {
-    resolved = fs.realpathSync(resolved);
+    return typeof fs.realpathSync.native === "function"
+      ? fs.realpathSync.native(resolved)
+      : fs.realpathSync(resolved);
   } catch {
-    // keep path.resolve fallback
+    return resolved;
   }
+}
+
+function normalizeLockKey(cwd) {
+  const resolved = canonicalPath(cwd);
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 }
 
@@ -382,8 +388,8 @@ export async function isGitRepository(cwd) {
 
 export async function getGitTopLevel(cwd) {
   const res = await runGit(["rev-parse", "--show-toplevel"], cwd, 8000);
-  if (res.code !== 0 || !res.stdout.trim()) return path.resolve(cwd);
-  return path.resolve(res.stdout.trim());
+  if (res.code !== 0 || !res.stdout.trim()) return canonicalPath(cwd);
+  return canonicalPath(res.stdout.trim());
 }
 
 export async function listGitWorktrees(cwd) {
@@ -400,7 +406,7 @@ export async function listGitWorktrees(cwd) {
     }
     if (line.startsWith("worktree ")) {
       if (current) trees.push(current);
-      current = { path: path.resolve(line.slice(9).trim()), head: null, branch: null };
+      current = { path: canonicalPath(line.slice(9).trim()), head: null, branch: null };
     } else if (current && line.startsWith("HEAD ")) {
       current.head = line.slice(5).trim();
     } else if (current && line.startsWith("branch ")) {
@@ -412,8 +418,7 @@ export async function listGitWorktrees(cwd) {
 }
 
 export function findNewWorktree(beforeList = [], afterList = []) {
-  const norm = (p) =>
-    process.platform === "win32" ? path.resolve(p).toLowerCase() : path.resolve(p);
+  const norm = (p) => normalizeLockKey(p);
   const beforeSet = new Set(beforeList.map((w) => norm(w.path)));
   for (const w of afterList) {
     if (!beforeSet.has(norm(w.path)) && fs.existsSync(w.path)) {
@@ -659,6 +664,7 @@ export async function capturePreRunGate(
   cwd,
   { mode = "snapshot", storePath = getSnapshotsPath() } = {}
 ) {
+  cwd = canonicalPath(cwd);
   const isGit = await isGitRepository(cwd);
   const snapshotId = `snap_${crypto.randomBytes(4).toString("hex")}`;
   const createdAt = Date.now();
@@ -1067,7 +1073,7 @@ export async function evaluatePostRunGate(
 
   const cwdSubdir =
     preGate.isGit && preGate.repoRoot
-      ? path.relative(preGate.repoRoot, preGate.cwd).replace(/\\/g, "/")
+      ? path.relative(canonicalPath(preGate.repoRoot), canonicalPath(preGate.cwd)).replace(/\\/g, "/")
       : "";
   const readOnlyViolated = readOnly && (delta.allChanged.length > 0 || headMoved);
   const scopeCheck = checkAllowedPaths(delta.allChanged, allowedPaths, {

@@ -55,7 +55,7 @@ export function isSecretFilePath(filePath, cwd = null) {
   try {
     const candidate = cwd && !path.isAbsolute(raw) ? path.resolve(cwd, raw) : path.resolve(raw);
     if (fs.existsSync(candidate)) {
-      const real = fs.realpathSync(candidate);
+      const real = (fs.realpathSync.native || fs.realpathSync)(candidate);
       if (check(real)) return true;
     }
   } catch {
@@ -69,7 +69,7 @@ export function isDangerousCwd(cwd) {
   let resolved = path.resolve(cwd);
   try {
     if (fs.existsSync(resolved)) {
-      resolved = fs.realpathSync(resolved);
+      resolved = (fs.realpathSync.native || fs.realpathSync)(resolved);
     }
   } catch {
     // keep path.resolve fallback
