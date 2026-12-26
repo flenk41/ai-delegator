@@ -168,6 +168,7 @@ ai-delegator off       # Pause delegation & MCP proxy compression (main AI works
 ai-delegator on        # Resume immediately
 ai-delegator toggle    # Flip ON <-> OFF
 ai-delegator status    # Check current state (--json supported)
+ai-delegator hud       # Floating Always-on-Top ON/OFF pill over any app (Windows; `hud stop` to close)
 ```
 
 Or without global PATH: `node ~/.ai-delegator/bin/ai-delegator.mjs toggle` (or set `AI_DELEGATOR_ENABLED=0` for a single shell). In **Antigravity** and MCP Apps-compatible clients, `delegate_status` also renders an interactive **Control Panel** (`ui://ai-delegator/control-panel.html`) in the side pane and sidebar with a live ON/OFF switch, model pool health, and token telemetry.
@@ -199,7 +200,7 @@ Drop this in any project root to lock privacy, allowed folders, or specific loca
 npm test
 ```
 
-AI-Delegator ships with **81 automated tests** (`81/81 PASS`) covering MCP protocol, universal CLI/MCP toggle & Control Panel app, model rotation, Git Safety Gateway security hardening, headless browser UI-QA, and critic evidence verification.
+AI-Delegator ships with **82 automated tests** (`82/82 PASS`) covering MCP protocol, universal CLI/MCP toggle, floating HUD & Control Panel app, model rotation, Git Safety Gateway security hardening, headless browser UI-QA, and critic evidence verification.
 
 Full benchmark data and tables: **[BENCHMARKS.md](BENCHMARKS.md)** (🇷🇺 [BENCHMARKS.ru.md](BENCHMARKS.ru.md)).
 

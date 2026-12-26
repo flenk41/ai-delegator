@@ -281,3 +281,24 @@ test("v2.9.2 MCP App Control Panel: exposes resources capability, ui:// HTML res
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("v2.9.2 Floating HUD script exists, is documented in --help, and parses cleanly on Windows", () => {
+  const hudPath = path.join(ROOT_DIR, "bin", "hud.ps1");
+  assert.equal(fs.existsSync(hudPath), true, "bin/hud.ps1 must exist");
+  const help = spawnSync(process.execPath, [BIN_PATH, "--help"], { encoding: "utf8" });
+  assert.equal(help.status, 0);
+  assert.match(help.stdout, /ai-delegator hud/);
+
+  if (process.platform === "win32") {
+    const parseCheck = spawnSync(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-Command",
+        `$errs = $null; [void][System.Management.Automation.Language.Parser]::ParseFile('${hudPath.replace(/'/g, "''")}', [ref]$null, [ref]$errs); if ($errs.Count -gt 0) { $errs | ForEach-Object { Write-Error $_.Message }; exit 1 }`,
+      ],
+      { encoding: "utf8" }
+    );
+    assert.equal(parseCheck.status, 0, `PowerShell syntax error in hud.ps1: ${parseCheck.stderr}`);
+  }
+});

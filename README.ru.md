@@ -169,6 +169,7 @@ ai-delegator off       # Поставить на паузу (главная мо
 ai-delegator on        # Мгновенно включить обратно
 ai-delegator toggle    # Переключить ON <-> OFF
 ai-delegator status    # Показать текущее состояние (поддерживает --json)
+ai-delegator hud       # Плавающая Always-on-Top кнопка ON/OFF поверх любых окон (Windows; `hud stop` — закрыть)
 ```
 
 Без глобального PATH: `node ~/.ai-delegator/bin/ai-delegator.mjs toggle` (или переменная `AI_DELEGATOR_ENABLED=0` для одной сессии). В **Antigravity** и клиентах с поддержкой MCP Apps инструмент `delegate_status` дополнительно открывает интерактивную **панель управления** (`ui://ai-delegator/control-panel.html`) в правой панели и левом сайдбаре с живым тумблером ON/OFF и статистикой моделей.
@@ -200,7 +201,7 @@ ai-delegator status    # Показать текущее состояние (п�
 npm test
 ```
 
-AI-Delegator покрыт **81 автоматическим тестом** (`81/81 PASS`): MCP-протокол, универсальный CLI/MCP тумблер и панель управления, ротация моделей, защита Git Safety Gateway, живой headless browser UI-QA и верификация доказательств критика.
+AI-Delegator покрыт **82 автоматическими тестами** (`82/82 PASS`): MCP-протокол, универсальный CLI/MCP тумблер, плавающий HUD и панель управления, ротация моделей, защита Git Safety Gateway, живой headless browser UI-QA и верификация доказательств критика.
 
 Подробные таблицы и графики: **[BENCHMARKS.ru.md](BENCHMARKS.ru.md)** (🇬🇧 [BENCHMARKS.md](BENCHMARKS.md)).
 

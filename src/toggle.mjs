@@ -1,6 +1,11 @@
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { getRotationStatePath, getStateDir } from "./rotation.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const HUD_PS1_PATH = path.resolve(__dirname, "..", "bin", "hud.ps1");
 
 const FALSE_VALUES = new Set(["0", "false", "off", "no", "disabled", "paused"]);
 const TRUE_VALUES = new Set(["1", "true", "on", "yes", "enabled", "active"]);
@@ -144,6 +149,7 @@ export function formatToggleCliHelp(version = "2.9.2") {
     "  ai-delegator off | disable [reason]  Pause AI-Delegator across all IDEs & CLIs (main AI works directly)",
     "  ai-delegator toggle                  Switch ON <-> OFF across all IDEs & CLIs",
     "  ai-delegator status [--json]         Show current ON/OFF state and toggle file path",
+    "  ai-delegator hud [stop]              Open (or close) floating Always-on-Top ON/OFF pill (Windows)",
     "  ai-delegator --proxy [opts] -- cmd   Start Zero-Loss MCP token-compression proxy for an upstream MCP server",
     "  ai-delegator --version | --help      Show version or this help",
     "",
@@ -227,6 +233,50 @@ export function runToggleCli(
     const st = getDelegatorToggle({ statePath, env });
     printState(st, envVal && st.source === "env:AI_DELEGATOR_ENABLED" ? envVal : null);
     return { handled: true, exitCode: 0, state: st };
+  }
+
+  if (cmd === "hud" || cmd === "--hud" || cmd === "widget" || cmd === "pill") {
+    if (process.platform !== "win32") {
+      stderr.write(
+        "Floating HUD pill is currently supported on Windows (WPF). On macOS/Linux use 'ai-delegator toggle', 'ai-delegator on/off', or the MCP App Control Panel.\n"
+      );
+      return { handled: true, exitCode: 1 };
+    }
+    if (!fs.existsSync(HUD_PS1_PATH)) {
+      stderr.write(`HUD script not found: ${HUD_PS1_PATH}\n`);
+      return { handled: true, exitCode: 1 };
+    }
+    const stopRequested = positional.slice(1).some((a) => /^(?:--stop|stop|close|off|kill)$/i.test(a));
+    const toggleFile = getToggleStatePath(statePath, env);
+    const psArgs = [
+      "-NoProfile",
+      "-ExecutionPolicy",
+      "Bypass",
+      "-STA",
+      "-WindowStyle",
+      "Hidden",
+      "-File",
+      HUD_PS1_PATH,
+      "-ToggleFile",
+      toggleFile,
+    ];
+    if (stopRequested) psArgs.push("-Stop");
+    const child = spawn("powershell.exe", psArgs, {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    child.unref();
+    if (jsonMode) {
+      stdout.write(`${JSON.stringify({ hud: stopRequested ? "stopped" : "started", toggleFile })}\n`);
+    } else if (stopRequested) {
+      stdout.write("[AI-Delegator] Floating HUD closed.\n");
+    } else {
+      stdout.write(
+        "[AI-Delegator] Floating HUD pill launched (Always-on-Top). Click to toggle ON/OFF, drag anywhere above Codex/Cursor/Antigravity, right-click for snap/close.\n"
+      );
+    }
+    return { handled: true, exitCode: 0 };
   }
 
   stderr.write(`Unknown ai-delegator command: "${positional[0]}"\n\n${formatToggleCliHelp(version)}\n`);
