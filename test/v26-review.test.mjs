@@ -622,9 +622,15 @@ test("v2.6 worker_lang: English directive by default, auto opt-out, and non-Engl
 });
 
 test("v2.6 token optimizations: minified schemas, minimal toolset, L1 compression, compact status", async () => {
-  // 1) Minified schema budget (was 7436 chars -> well under 5200 chars) + minimal toolset
+  // 1) Compact, well-documented schema budget (with MCP annotations & per-param descriptions for TDQS) + minimal toolset
   const fullLen = JSON.stringify(TOOLS).length;
-  assert.ok(fullLen < 5200, `expected minified TOOLS < 5200 chars, got ${fullLen}`);
+  assert.ok(fullLen < 12000, `expected compact annotated TOOLS < 12000 chars, got ${fullLen}`);
+  for (const t of TOOLS) {
+    assert.ok(t.annotations && typeof t.annotations.readOnlyHint === "boolean", `${t.name} missing annotations`);
+    for (const [k, v] of Object.entries(t.inputSchema?.properties || {})) {
+      assert.ok(typeof v.description === "string" && v.description.length > 0, `${t.name}.${k} missing description`);
+    }
+  }
   const minTools = getActiveTools({ AI_DELEGATOR_TOOLSET: "minimal" });
   assert.deepEqual(
     minTools.map((t) => t.name),
