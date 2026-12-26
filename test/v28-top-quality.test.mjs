@@ -315,7 +315,7 @@ test("v2.8 Worker presets (--preset budget-pro / local) and Independent Critic M
   assert.deepEqual(wrapOnly.targets, []);
 
   // MCP prompts/list exposes ai-critic without bloating TOOLS schema
-  assert.ok(JSON.stringify(TOOLS).length < 5200);
+  assert.ok(JSON.stringify(TOOLS).length < 12000);
   assert.ok(PROMPTS.some((p) => p.name === "ai-critic"));
   const critic = await handleJsonRpcMessage({
     jsonrpc: "2.0",

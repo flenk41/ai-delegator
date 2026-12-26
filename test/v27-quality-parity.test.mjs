@@ -61,8 +61,8 @@ test("v2.7 model quality tiers: strong models rank above lite/lightning and qual
     ]
   );
 
-  // Schema budget check still passes after adding `quality`
-  assert.ok(JSON.stringify(TOOLS).length < 5200, `TOOLS schema grew too large: ${JSON.stringify(TOOLS).length}`);
+  // Schema budget check still passes with MCP annotations & parameter descriptions
+  assert.ok(JSON.stringify(TOOLS).length < 12000, `TOOLS schema grew too large: ${JSON.stringify(TOOLS).length}`);
 
   const dir = makeTempDir("aidel-v27-qual-");
   const stateDir = makeTempDir("aidel-v27-qual-st-");
