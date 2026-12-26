@@ -1,0 +1,25 @@
+{
+  "manifest_version": "0.3",
+  "name": "ai-delegator",
+  "display_name": "AI-Delegator",
+  "version": "2.9.1",
+  "description": "Save 30-83% AI tokens: delegate coding to OpenCode/Ollama with Git rollback, MCP proxy & UI-QA.",
+  "author": {
+    "name": "Flenk4",
+    "url": "https://github.com/flenk41"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/flenk41/ai-delegator"
+  },
+  "homepage": "https://github.com/flenk41/ai-delegator",
+  "license": "SEE LICENSE IN LICENSE",
+  "server": {
+    "type": "node",
+    "entry_point": "bin/ai-delegator.mjs",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${__dirname}/bin/ai-delegator.mjs"]
+    }
+  }
+}

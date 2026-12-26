@@ -11,11 +11,10 @@
   },
   "packages": [
     {
-      "registryType": "npm",
-      "registryBaseUrl": "https://registry.npmjs.org",
-      "identifier": "ai-delegator",
+      "registryType": "mcpb",
+      "identifier": "https://github.com/flenk41/ai-delegator/releases/download/v2.9.1/ai-delegator-2.9.1.mcpb",
       "version": "2.9.1",
-      "runtimeHint": "npx",
+      "fileSha256": "ca8b061205fba3cdd4d0a5066ec39ec43dd88dd7fb7abc3c1b407285612e56df",
       "transport": {
         "type": "stdio"
       },
