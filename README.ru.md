@@ -12,7 +12,7 @@
 
 
 
-🇷🇺 **Русский** | 🇬🇧 **[English](README.md)** &nbsp; [![CI](https://github.com/flenk41/ai-delegator/actions/workflows/ci.yml/badge.svg)](https://github.com/flenk41/ai-delegator/actions/workflows/ci.yml)
+🇷🇺 **Русский** | 🇬🇧 **[English](README.md)** &nbsp; [![CI](https://github.com/flenk41/ai-delegator/actions/workflows/ci.yml/badge.svg)](https://github.com/flenk41/ai-delegator/actions/workflows/ci.yml) [![ai-delegator MCP server](https://glama.ai/mcp/servers/flenk41/ai-delegator/badges/score.svg)](https://glama.ai/mcp/servers/flenk41/ai-delegator)
 
 **AI-Delegator** — бесплатный плагин и MCP-сервер без внешних зависимостей, который оставляет вашу дорогую сильную модель (Gemini, GPT, Claude и др.) в роли **архитектора и ревьюера**, а всю «тяжёлую» рутину — чтение десятков файлов, написание кода, прогон тестов и правку багов — отдаёт бесплатным или дешёвым моделям-воркерам (**OpenCode CLI** или локальным **Ollama / LM Studio**) под защитой **безопасного Git-отката**.
 
