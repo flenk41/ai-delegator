@@ -1,0 +1,20 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.flenk41/ai-delegator",
+  "title": "AI-Delegator",
+  "description": "Save 30-83% AI tokens without losing quality: offload heavy coding to OpenCode/Ollama behind a Git rollback gateway, MCP proxy & headless UI-QA.",
+  "version": "2.9.1",
+  "repository": {
+    "url": "https://github.com/flenk41/ai-delegator",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "ai-delegator",
+      "version": "2.9.1",
+      "transport": { "type": "stdio" }
+    }
+  ]
+}
