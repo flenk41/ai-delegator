@@ -11,7 +11,7 @@
 
 # AI-Delegator v2.9.0 — Save 30–83% of Your AI Tokens Without Losing Quality
 
-🇬🇧 **English** | 🇷🇺 **[Русский](README.ru.md)**
+🇬🇧 **English** | 🇷🇺 **[Русский](README.ru.md)** &nbsp; [![CI](https://github.com/flenk41/ai-delegator/actions/workflows/ci.yml/badge.svg)](https://github.com/flenk41/ai-delegator/actions/workflows/ci.yml)
 
 **AI-Delegator** is a free, zero-dependency plugin and MCP server that lets your expensive flagship AI (Gemini, GPT, Claude, etc.) focus on **architecture and final review**, while offloading heavy routine work — reading dozens of files, multi-file coding, writing tests, and fixing bugs — to free or budget worker models (**OpenCode CLI** or local **Ollama / LM Studio**) behind a safe **Git rollback shield**.
 
