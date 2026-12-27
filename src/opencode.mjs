@@ -1701,20 +1701,6 @@ export async function runDelegatedTask(options) {
 
   const standalone = resolveStandaloneDefault(requestedStandalone);
 
-  const toggleState = getDelegatorToggle({ statePath });
-  if (!toggleState.enabled) {
-    return {
-      isError: false,
-      disabled: true,
-      text: [
-        "## AI-Delegator PAUSED (OFF)",
-        `- **state:** \`OFF\` (${toggleState.source}${toggleState.reason ? `: ${toggleState.reason}` : ""})`,
-        "- **action:** AI_DELEGATOR_DISABLED — handle this task directly on the main model without delegating or retrying.",
-        "- **re-enable:** Run `ai-delegator on` in any terminal, or call `delegate_status(enabled=true)`.",
-      ].join("\n"),
-    };
-  }
-
   if (backend !== "opencode") {
     return {
       isError: true,
@@ -1806,6 +1792,21 @@ export async function runDelegatedTask(options) {
         text: `## AI-Delegator Result (SECRET_FILE_BLOCKED)\nRefusing to attach sensitive secret file(s) (${secretFiles.join(", ")}) under privacy profile \`${privacyProfile}\`. Use \`privacy: "local"\` with Ollama/LM Studio or omit secret files from \`files\`.`,
       };
     }
+  }
+
+  // Check global ON/OFF toggle AFTER input & security validations so malformed/secret calls still fail closed.
+  const toggleState = getDelegatorToggle({ statePath });
+  if (!toggleState.enabled) {
+    return {
+      isError: false,
+      disabled: true,
+      text: [
+        "## AI-Delegator PAUSED (OFF)",
+        `- **state:** \`OFF\` (${toggleState.source}${toggleState.reason ? `: ${toggleState.reason}` : ""})`,
+        "- **action:** AI_DELEGATOR_DISABLED — handle this task directly on the main model without delegating or retrying.",
+        "- **re-enable:** Run `ai-delegator on` in any terminal, or call `delegate_status(enabled=true)`.",
+      ].join("\n"),
+    };
   }
 
   const hasExplicitWorktree =

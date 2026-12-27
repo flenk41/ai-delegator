@@ -169,7 +169,8 @@ ai-delegator off       # Поставить на паузу (главная мо
 ai-delegator on        # Мгновенно включить обратно
 ai-delegator toggle    # Переключить ON <-> OFF
 ai-delegator status    # Показать текущее состояние (поддерживает --json)
-ai-delegator hud       # Плавающая Always-on-Top кнопка ON/OFF поверх любых окон (Windows; `hud stop` — закрыть)
+ai-delegator hud           # Умный тумблер ON/OFF с привязкой к Antigravity, Codex, Cursor, Claude и CLI (Windows)
+ai-delegator hud autostart # Тихий автозапуск HUD при входе в Windows (`hud stop` / `hud no-autostart` — выключить)
 ```
 
 Без глобального PATH: `node ~/.ai-delegator/bin/ai-delegator.mjs toggle` (или переменная `AI_DELEGATOR_ENABLED=0` для одной сессии). В **Antigravity** и клиентах с поддержкой MCP Apps инструмент `delegate_status` дополнительно открывает интерактивную **панель управления** (`ui://ai-delegator/control-panel.html`) в правой панели и левом сайдбаре с живым тумблером ON/OFF и статистикой моделей.

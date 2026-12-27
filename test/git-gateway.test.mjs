@@ -557,6 +557,7 @@ test("Hardening round 3: monorepo root privacy inheritance, subdir allowed_paths
       const rPrivSub = await runDelegatedTask({
         message: "Analyze subdir of NDA repo",
         cwd: subCwd,
+        statePath: repo.statePath,
         executor: async () => {
           throw new Error("Should have inherited root privacy=local!");
         },

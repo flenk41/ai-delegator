@@ -3,7 +3,7 @@
   "name": "io.github.flenk41/ai-delegator",
   "title": "AI-Delegator",
   "description": "Save 30-83% AI tokens: delegate coding to OpenCode/Ollama with Git rollback, MCP proxy & UI-QA.",
-  "version": "2.9.1",
+  "version": "2.9.2",
   "websiteUrl": "https://github.com/flenk41/ai-delegator",
   "repository": {
     "url": "https://github.com/flenk41/ai-delegator",
@@ -12,9 +12,9 @@
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/flenk41/ai-delegator/releases/download/v2.9.1/ai-delegator-2.9.1.mcpb",
-      "version": "2.9.1",
-      "fileSha256": "ca8b061205fba3cdd4d0a5066ec39ec43dd88dd7fb7abc3c1b407285612e56df",
+      "identifier": "https://github.com/flenk41/ai-delegator/releases/download/v2.9.2/ai-delegator-2.9.2.mcpb",
+      "version": "2.9.2",
+      "fileSha256": "84edda363b59778c33e5338109919c9def6057d6036ea5977ec83073825668ff",
       "transport": {
         "type": "stdio"
       },

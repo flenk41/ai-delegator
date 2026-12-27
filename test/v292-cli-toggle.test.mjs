@@ -135,6 +135,16 @@ test("v2.9.2 MCP live toggle: OFF short-circuits runDelegatedTask with 0 spawns 
     assert.match(pausedRes.text, /AI_DELEGATOR_DISABLED/);
     assert.match(pausedRes.text, /ai-delegator on/);
 
+    // Input & security validations must still fail closed even while paused
+    const badFlagWhilePaused = await runDelegatedTask({
+      message: "Refactor",
+      cwd: tmp,
+      model: "--help",
+      statePath,
+    });
+    assert.equal(badFlagWhilePaused.isError, true);
+    assert.match(badFlagWhilePaused.text, /Invalid model/);
+
     // Resume via MCP delegate_status(enabled: true)
     const onRpc = await handleJsonRpcMessage({
       jsonrpc: "2.0",
